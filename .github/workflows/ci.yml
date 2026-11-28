@@ -18,16 +18,16 @@ permissions:
 
 jobs:
   vulns:
-    uses: paxel/gates/.github/workflows/vulns.yml@385f7ac316aef261a56e46bfc1e3553fa2efaccd # v1.4.0
+    uses: paxel/gates/.github/workflows/vulns.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
 
   dart:
-    uses: paxel/gates/.github/workflows/dart.yml@385f7ac316aef261a56e46bfc1e3553fa2efaccd # v1.4.0
+    uses: paxel/gates/.github/workflows/dart.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
     with:
       packages: |
         dart .
 
   sonar:
     needs: [dart]
-    uses: paxel/gates/.github/workflows/sonar.yml@385f7ac316aef261a56e46bfc1e3553fa2efaccd # v1.4.0
+    uses: paxel/gates/.github/workflows/sonar.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
     secrets:
       sonar-token: ${{ secrets.SQ_TOKEN }}
