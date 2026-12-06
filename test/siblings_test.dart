@@ -199,7 +199,7 @@ void main() {
     });
 
     test('an offer needs an id', () async {
-      final d = await device(siblings: [sibling.hex]);
+      final d = await device(siblings: const []);
       d.at(1000, [1, 2]);
       expect(
         () => d.userChange(x, type, ChangeAction.create, {
@@ -577,5 +577,41 @@ void main() {
       }
       expect(rebuilt.snapshot(), d.snapshot());
     });
+
+    test(
+      'a snapshot with a part of a state of no known kind is refused',
+      () async {
+        final d = await device(
+          siblings: [sibling.hex],
+          offerIds: [forwardId(9)],
+          accepted: true,
+        );
+        d.at(1000, [1, 2]);
+        await d.userChange(y, type, ChangeAction.create, {
+          'title': string('Own'),
+        }, unhex(fp));
+        var changed = false;
+        Object? retag(Object? json) {
+          if (json is Map) {
+            return {for (final e in json.entries) e.key: retag(e.value)};
+          }
+          if (json is List) {
+            if (!changed && json.length == 3 && json[0] == 'field') {
+              changed = true;
+              return ['none', json[1], json[2]];
+            }
+            return [for (final v in json) retag(v)];
+          }
+          return json;
+        }
+
+        final json = retag(jsonDecode(utf8.decode(d.snapshot())));
+        expect(changed, isTrue);
+        await expectLater(
+          SetDevice.fromSnapshot(own.seed, utf8.encode(jsonEncode(json))),
+          throwsFormatException,
+        );
+      },
+    );
   });
 }

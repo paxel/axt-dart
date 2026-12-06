@@ -180,6 +180,53 @@ void main() {
     });
   });
 
+  test('a field state that cannot be read gives the default, and elements '
+      'outside the order follow by code points', () {
+    final schema = Schema.parse(
+      jsonEncode({
+        'type': 'record',
+        'name': 'org.example.T',
+        'fields': [
+          {'name': 'note', 'type': 'string', 'default': 'none'},
+          {
+            'name': 'extensions',
+            'type': {
+              'type': 'array',
+              'items': {
+                'type': 'record',
+                'name': 'axt.Extension',
+                'fields': [
+                  {'name': 'name', 'type': 'string'},
+                  {'name': 'data', 'type': 'bytes'},
+                ],
+              },
+            },
+          },
+        ],
+      }),
+    ) as RecordSchema;
+    final items = AvroCodec(
+      writer: (schema.fields[1].schema as ArraySchema).items,
+    );
+    Map<String, Object?> element(String name) => {
+      'name': name,
+      'data': Uint8List.fromList([1]),
+    };
+    FieldState part(List<int> value) =>
+        FieldState(Uint8List.fromList(value), Uint8List(8), 1, Uint8List(32));
+    final state = SyncState({
+      // A string whose length runs past its bytes.
+      'note': part([40, 0x41]),
+      'extensions': part(orderValue(const [])),
+      for (final name in ['b.Bx', 'b.B'])
+        'extensions/$name': part([2, ...items.encode(element(name))]),
+    });
+    expect(composeRecord(state, schema, (_) => schema), {
+      'note': 'none',
+      'extensions': [element('b.B'), element('b.Bx')],
+    });
+  });
+
   test('a record created on one device reaches the other after both reopen '
       'and connect', () async {
     final first = await open(a, 'Notes');
