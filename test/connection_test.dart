@@ -346,6 +346,71 @@ void main() {
     await near.close();
     await listener.close();
   });
+
+  test('a listener advertises itself, and gives up its port when it '
+      'cannot', () async {
+    final node = (await app(a, 'Listener')).node;
+    final discovery = _Discovery();
+    final listener = await node.listen(
+      handlers: (await app(b, 'x')).handlers,
+      discovery: discovery,
+      instance: 'Kitchen',
+    );
+    expect(discovery.advertised, [('Kitchen', listener.port)]);
+    expect(listener.code.local!.addresses, isNotEmpty);
+    await listener.close();
+    expect(discovery.stopped, 1);
+    discovery.fail = true;
+    await expectLater(
+      node.listen(
+        handlers: (await app(b, 'x')).handlers,
+        address: loopback,
+        discovery: discovery,
+        instance: 'Kitchen',
+      ),
+      throwsA(isA<SocketException>()),
+    );
+  });
+
+  test('a code without a local address cannot be connected to', () async {
+    final node = (await app(a, 'Near')).node;
+    await expectLater(
+      node.connectToCode(
+        QrPayload(signingKey: b.public),
+        handlers: (await app(b, 'x')).handlers,
+      ),
+      throwsArgumentError,
+    );
+  });
+}
+
+/// A discovery that records what it advertises, or fails to.
+final class _Discovery implements AxtDiscovery {
+  final List<(String, int)> advertised = [];
+  int stopped = 0;
+  bool fail = false;
+
+  @override
+  Future<Advertising> advertise({
+    required String instance,
+    required int port,
+  }) async {
+    if (fail) throw const SocketException('no network');
+    advertised.add((instance, port));
+    return _Advertising(this);
+  }
+
+  @override
+  Stream<FoundApp> browse() => const Stream.empty();
+}
+
+final class _Advertising implements Advertising {
+  _Advertising(this.discovery);
+
+  final _Discovery discovery;
+
+  @override
+  Future<void> stop() async => discovery.stopped++;
 }
 
 void joinTests() {
