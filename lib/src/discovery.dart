@@ -371,7 +371,13 @@ final class MdnsCollector {
   final Map<String, List<InternetAddress>> _hosts = {};
   final Map<String, String> _reported = {};
 
+  /// The most apps and addresses of one host it keeps; the network decides
+  /// what arrives, so what is kept has a bound.
+  static const int maxApps = 256;
+  static const int maxAddresses = 8;
+
   /// Takes the response [message]; gives the apps it completes or changes.
+  /// Only records of AXT apps and of the hosts they name are kept.
   List<FoundApp> take(DnsMessage message) {
     if (!message.response) return const [];
     const service = '$axtServiceType.local';
@@ -384,22 +390,36 @@ final class MdnsCollector {
           final full = labels.join('.').toLowerCase();
           if (r.ttl == 0) {
             _instances.remove(full);
+            _services.remove(full);
             _reported.remove(full);
-          } else {
+          } else if (_instances.length < maxApps ||
+              _instances.containsKey(full)) {
             _instances[full] = labels.first;
           }
-        case _typeSrv when r.data.length > 7:
+        case _typeSrv when r.data.length > 7 && name.endsWith('.$service'):
           final target = _labels(Uint8List.sublistView(r.data, 6));
           if (target == null) continue;
+          if (_services.length >= maxApps && !_services.containsKey(name)) {
+            continue;
+          }
           _services[name] = (
             host: target.join('.').toLowerCase(),
             port: r.data[4] << 8 | r.data[5],
           );
-        case _typeA when r.data.length == 4:
-        case _typeAaaa when r.data.length == 16:
-          final address = InternetAddress.fromRawAddress(r.data);
-          final known = _hosts.putIfAbsent(name, () => []);
-          if (!known.contains(address)) known.add(address);
+      }
+    }
+    final targets = {for (final s in _services.values) s.host};
+    _hosts.removeWhere((host, _) => !targets.contains(host));
+    for (final r in message.answers) {
+      final name = r.name.toLowerCase();
+      if (!targets.contains(name)) continue;
+      if ((r.type == _typeA && r.data.length == 4) ||
+          (r.type == _typeAaaa && r.data.length == 16)) {
+        final address = InternetAddress.fromRawAddress(r.data);
+        final known = _hosts.putIfAbsent(name, () => []);
+        if (known.contains(address)) continue;
+        if (known.length >= maxAddresses) known.removeAt(0);
+        known.add(address);
       }
     }
     final found = <FoundApp>[];

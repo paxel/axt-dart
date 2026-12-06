@@ -81,6 +81,65 @@ void main() {
     );
   });
 
+  test('what the collector keeps has a bound', () {
+    Uint8List name(List<String> labels) => Uint8List.fromList([
+      for (final l in labels) ...[l.length, ...l.codeUnits],
+      0,
+    ]);
+    DnsRecord ptr(String instance) => DnsRecord(
+      '_axt._tcp.local',
+      12,
+      120,
+      name([instance, '_axt', '_tcp', 'local']),
+    );
+    DnsRecord srv(String instance, String host) => DnsRecord(
+      '$instance._axt._tcp.local',
+      33,
+      120,
+      Uint8List.fromList([
+        0,
+        0,
+        0,
+        0,
+        0x9c,
+        0x40,
+        ...name([host, 'local']),
+      ]),
+    );
+    DnsRecord a(String host, int last) =>
+        DnsRecord('$host.local', 1, 120, Uint8List.fromList([10, 0, 0, last]));
+    final collector = MdnsCollector();
+    // Addresses of a host no AXT app names are not kept.
+    collector.take(DnsMessage(response: true, answers: [a('printer', 1)]));
+    expect(
+      collector.take(
+        DnsMessage(response: true, answers: [ptr('p'), srv('p', 'printer')]),
+      ),
+      isEmpty,
+    );
+    final many = collector.take(
+      DnsMessage(
+        response: true,
+        answers: [
+          ptr('x'),
+          srv('x', 'host'),
+          for (var i = 0; i < 12; i++) a('host', i),
+        ],
+      ),
+    );
+    expect(many.single.addresses, hasLength(MdnsCollector.maxAddresses));
+    final flood = collector.take(
+      DnsMessage(
+        response: true,
+        answers: [
+          for (var i = 0; i < 300; i++) ...[ptr('i$i'), srv('i$i', 'host')],
+          a('host', 99),
+        ],
+      ),
+    );
+    expect(flood.length, lessThanOrEqualTo(MdnsCollector.maxApps));
+  });
+
   test('an instance name above 63 bytes is refused', () {
     expect(() => advert('x' * 64), throwsArgumentError);
   });
