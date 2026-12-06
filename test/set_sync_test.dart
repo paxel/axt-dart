@@ -199,6 +199,13 @@ void main() {
     expect(change.outcome, Outcome.applied);
     expect(change.sender, toHex(b.public));
     expect(change.value, {'text': 'one', 'note': ''});
+    // Another device of the set gets no DATA.
+    await expectLater(
+      near.send([
+        OutgoingRecord(id, memo, const {'text': '', 'note': ''}),
+      ]),
+      throwsStateError,
+    );
     await near.close();
   });
 

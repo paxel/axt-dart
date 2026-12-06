@@ -5,7 +5,8 @@ import 'dart:typed_data';
 
 import 'package:avro/avro.dart';
 import 'package:axt_protocol/axt_protocol.dart';
-import 'package:axt_protocol/src/envelope.dart' show Kind, axtSchema;
+import 'package:axt_protocol/src/envelope.dart'
+    show Envelope, Kind, axtSchema, decodeBody, decodeMessage, maxMessageBytes;
 import 'package:axt_protocol/src/local_connection.dart';
 import 'package:test/test.dart';
 
@@ -343,7 +344,12 @@ void main() {
       ]),
       throwsStateError,
     );
+    await expectLater(
+      near.send([OutgoingRecord.deleted(newRecordId())]),
+      throwsStateError,
+    );
     await near.close();
+    await expectLater(near.send(const []), throwsStateError);
     await listener.close();
   });
 
@@ -887,6 +893,42 @@ void removalTests() {
       await otherListener.close();
     },
   );
+
+  test('a message above the limit is answered with TOO_LARGE', () async {
+    final receiver = await app(b, 'Notes');
+    final listen = await receiver.node.listen(
+      handlers: receiver.handlers,
+      address: loopback,
+    );
+    final incoming = listen.connections.first;
+    final raw = await LocalConnection.connect(
+      addresses: [loopback],
+      port: listen.port,
+      seed: c.seed,
+    );
+    final rawEvents = StreamIterator(raw.events);
+    await rawEvents.moveNext();
+    final connection = await incoming;
+    raw.send(await manifestOf(c));
+    final events = StreamIterator(connection.events);
+    while (await events.moveNext()) {
+      if (events.current is PeerConnected) break;
+    }
+    expect(connection.peer, c.public);
+    await connection.acceptPeer();
+    raw.send(Uint8List(maxMessageBytes + 1));
+    Envelope? error;
+    while (error == null && await rawEvents.moveNext()) {
+      if (rawEvents.current case LocalMessage(:final message)) {
+        final envelope = decodeMessage(message);
+        if (envelope.kind == Kind.error) error = envelope;
+      }
+    }
+    final body = decodeBody(Kind.error, error!.body) as Map<String, Object?>;
+    expect(body['code'], ErrorCode.tooLarge.code);
+    await raw.close();
+    await listen.close();
+  });
 
   test('a file of another device of the set can bring the removal', () async {
     final member = await app(a, 'Notes');
