@@ -201,4 +201,38 @@ void main() {
       await advertising.stop();
     }
   }, timeout: const Timeout(Duration(seconds: 20)));
+
+  test('an advertisement is announced again after a second', () async {
+    final sent = <DnsMessage>[];
+    final RawDatagramSocket browser;
+    try {
+      browser = await RawDatagramSocket.bind(
+        InternetAddress.anyIPv4,
+        53536,
+        reuseAddress: true,
+        reusePort: true,
+      );
+      browser.joinMulticast(InternetAddress('224.0.0.251'));
+    } on SocketException catch (e) {
+      markTestSkipped('no multicast here: $e');
+      return;
+    }
+    browser.listen((event) {
+      final datagram = browser.receive();
+      if (datagram == null) return;
+      final message = DnsMessage.decode(datagram.data);
+      if (message != null && message.response) sent.add(message);
+    });
+    final advertising = await MdnsDiscovery(port: 53536)
+        .advertise(instance: 'axt again', port: 40998);
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    browser.close();
+    await advertising.stop();
+    if (sent.isEmpty) {
+      markTestSkipped('multicast is not delivered here');
+      return;
+    }
+    // The announcement at once and the one a second later.
+    expect(sent, hasLength(2));
+  });
 }
