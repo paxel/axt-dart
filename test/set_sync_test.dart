@@ -883,4 +883,23 @@ void main() {
     await near.close();
     await ended;
   });
+
+  test('with two connections to one sibling, a change goes once', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    await join(first, second);
+    final (one, _, _, oneEnded) = await connect(first, second);
+    final (two, _, _, twoEnded) = await connect(second, first);
+    // Both exchanges have begun.
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    final id = newRecordId();
+    await first.node.create(id, memo, {'text': 'once', 'note': ''});
+    await until(() => second.data.containsKey(id));
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(second.changes, hasLength(1));
+    await one.close();
+    await two.close();
+    await oneEnded;
+    await twoEnded;
+  });
 }
