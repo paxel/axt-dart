@@ -1258,4 +1258,96 @@ void removalTests() {
     await again.close();
     await listenAgain.close();
   });
+
+  test(
+    'a repeat of an OFFER that waits for the user changes nothing',
+    () async {
+      // The OFFER of c to b, as c's node writes it.
+      final asB = await LocalListener.bind(address: loopback, seed: b.seed);
+      final acceptedAsB = asB.connections.first;
+      final sender = await app(c, 'Notes');
+      final near = await sender.node.connect(
+        addresses: [loopback],
+        port: asB.port,
+        handlers: sender.handlers,
+      );
+      final nearEvents = StreamIterator(near.events);
+      final far = await acceptedAsB;
+      final farEvents = StreamIterator(far.events);
+      await farEvents.moveNext();
+      far.send(await manifestOf(b));
+      while (await nearEvents.moveNext()) {
+        if (nearEvents.current is PeerConnected) break;
+      }
+      await near.acceptPeer();
+      await near.offer([(type: memo, count: 1)]);
+      Uint8List? offer;
+      while (offer == null && await farEvents.moveNext()) {
+        if (farEvents.current case LocalMessage(:final message)) {
+          if (decodeMessage(message).kind == Kind.offer) offer = message;
+        }
+      }
+      await near.close();
+      await far.close();
+      await asB.close();
+
+      final receiver = await app(b, 'Notes');
+      final (raw, connection, listen) = await rawTo(receiver, c);
+      final rawEvents = StreamIterator(raw.events);
+      await rawEvents.moveNext();
+      final events = StreamIterator(connection.events);
+      raw.send(await manifestOf(c));
+      while (await events.moveNext()) {
+        if (events.current is PeerConnected) break;
+      }
+      await connection.acceptPeer();
+      raw
+        ..send(offer!)
+        ..send(offer);
+      final seen = <ConnectionEvent>[];
+      while (await events.moveNext().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => false,
+      )) {
+        seen.add(events.current);
+      }
+      expect(seen.whereType<OfferWaiting>(), hasLength(1));
+      expect(seen.whereType<ConnectionEnded>(), isEmpty);
+      await raw.close();
+      await listen.close();
+    },
+  );
+
+  test(
+    'a known sender whose chain at the start removes its key is closed',
+    () async {
+      final sender = await TestKey.named('removal fifth');
+      final added = await TestKey.named('removal sixth');
+      final receiver = await app(b, 'Notes');
+      final (raw, connection, listen) = await rawTo(receiver, sender);
+      final rawEvents = StreamIterator(raw.events);
+      await rawEvents.moveNext();
+      final events = StreamIterator(connection.events);
+      raw.send(await manifestOf(sender));
+      while (await events.moveNext()) {
+        if (events.current is PeerConnected) break;
+      }
+      await connection.acceptPeer();
+      await connection.close();
+      await raw.close();
+      await listen.close();
+
+      final (again, later, listenAgain) = await rawTo(receiver, sender);
+      final againEvents = StreamIterator(again.events);
+      await againEvents.moveNext();
+      again
+        ..send(await deviceAdd(sender, added))
+        ..send(await deviceRemove(added, sender))
+        ..send(await manifestOf(sender));
+      final ended = await eventsUntilEnd(later);
+      expect((ended.last as ConnectionEnded).reason, contains('removed key'));
+      await again.close();
+      await listenAgain.close();
+    },
+  );
 }
