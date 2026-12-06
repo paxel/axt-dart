@@ -110,7 +110,7 @@ void main() {
       listener.port,
       context: SecurityContext(withTrustedRoots: false)
         ..setAlpnProtocols(const ['axt/1'], false),
-      onBadCertificate: (_) => true,
+      onBadCertificate: (_) => true, // NOSONAR: AXT transports.md 4.3
     );
     silent.listen((_) {}, onError: (_) {});
     final far = await accepted;
@@ -237,7 +237,7 @@ void main() {
       loopback,
       listener.port,
       context: context,
-      onBadCertificate: (_) => true,
+      onBadCertificate: (_) => true, // NOSONAR: AXT transports.md 4.3
     );
     final far = await accepted;
     final events = far.events.toList();
@@ -261,7 +261,7 @@ void main() {
     final socket = await RawSecureSocket.secure(
       tcp,
       context: context,
-      onBadCertificate: (_) => true,
+      onBadCertificate: (_) => true, // NOSONAR: AXT transports.md 4.3
     );
     final closed = Completer<void>();
     socket.listen(

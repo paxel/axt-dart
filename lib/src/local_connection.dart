@@ -126,7 +126,7 @@ final class LocalConnection {
           socket = await RawSecureSocket.secure(
             tcp,
             context: context,
-            onBadCertificate: (_) => true,
+            onBadCertificate: (_) => true, // NOSONAR: AXT transports.md 4.3
           ).timeout(openBy.difference(DateTime.now()));
         } on Object {
           // Closing the TCP connection also ends a stalled handshake.
