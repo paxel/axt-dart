@@ -642,4 +642,32 @@ void main() {
     // The description came with the offer of the other device.
     await second.node.change(id, {'text': 'two', 'note': 'n'});
   });
+
+  test('a record whose type the device no longer describes is read with '
+      'the schema of its fields, and cannot be changed', () async {
+    final store = MemoryStore();
+    final id = newRecordId();
+    final value = {'text': 'one', 'note': 'n'};
+    await (await AxtNode.open(
+      store: store,
+      signingSeed: a.seed,
+      manifest: manifest('Notes'),
+    )).create(id, memo, value);
+    final snapshot =
+        jsonDecode(utf8.decode(store.data['set']!)) as Map<String, Object?>;
+    store.data['set'] = utf8.encode(
+      jsonEncode({...snapshot, 'descriptions': <String, Object?>{}}),
+    );
+    final node = await AxtNode.open(
+      store: store,
+      signingSeed: a.seed,
+      manifest: manifest('Notes'),
+    );
+    final other = await open(c, 'Other');
+    final file = await node.writeFile([
+      OutgoingRecord(id, memo, value),
+    ], receiver: c.public);
+    expect((await sent(other, file, id)).value, value);
+    await expectLater(node.change(id, value), throwsStateError);
+  });
 }
