@@ -94,8 +94,19 @@ extension _SetSync on AxtNode {
     Future<List<Uint8List>> Function(SetDevice device, Set<String> added) step,
   ) async {
     final device = await _set();
-    device.at(_clock().millisecondsSinceEpoch, const []);
+    final now = _clock().millisecondsSinceEpoch;
+    device.at(now, const []);
     final (sent, added) = await _reconcile(device);
+    // The days that passed since the last step: resends, the holding
+    // window and what the device forgets (sync.md, sections 10.1, 10.3 and
+    // 11.3).
+    final today = now ~/ Duration.millisecondsPerDay;
+    final stored = await _store.read('setday');
+    final last = stored == null ? today : _decode(stored)! as int;
+    if (today > last) sent.addAll(await device.days(today - last));
+    if (stored == null || today > last) {
+      await _store.write('setday', _encode(today));
+    }
     sent.addAll(await step(device, added));
     final out = [
       for (final m in sent) (to: _addresseeOf(m), message: m),

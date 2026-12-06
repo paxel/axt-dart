@@ -799,4 +799,28 @@ void main() {
     expect(first.data[id], value);
     expect(first.changes.single.sender, a.hex);
   });
+
+  test('the days between two steps pass for the set device', () async {
+    final store = MemoryStore();
+    var now = DateTime.utc(2026, 12, 6, 23);
+    Future<AxtNode> node() => AxtNode.open(
+      store: store,
+      signingSeed: a.seed,
+      manifest: manifest('Notes'),
+      readers: [memo],
+      clock: () => now,
+    );
+    int day() =>
+        (jsonDecode(utf8.decode(store.data['set']!))
+                as Map<String, Object?>)['day']!
+            as int;
+    await (await node()).create(newRecordId(), memo, {'text': '', 'note': ''});
+    expect(day(), 0);
+    now = now.add(const Duration(hours: 2));
+    await (await node()).create(newRecordId(), memo, {'text': '', 'note': ''});
+    expect(day(), 1);
+    now = now.add(const Duration(days: 3));
+    await (await node()).create(newRecordId(), memo, {'text': '', 'note': ''});
+    expect(day(), 4);
+  });
 }
