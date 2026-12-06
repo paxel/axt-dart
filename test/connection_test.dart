@@ -1146,8 +1146,8 @@ void removalTests() {
     await listen.close();
   });
 
-  test('bytes that are no message, and a MANIFEST that is not valid, are '
-      'passed over', () async {
+  test('bytes that are no message, and a DEVICE_ADD and a MANIFEST that are '
+      'not valid, are passed over', () async {
     final receiver = await app(b, 'Notes');
     final (raw, connection, listen) = await rawTo(receiver, c);
     final rawEvents = StreamIterator(raw.events);
@@ -1155,6 +1155,7 @@ void removalTests() {
     final events = StreamIterator(connection.events);
     raw
       ..send(Uint8List(5))
+      ..send(await signedMessage(c, Kind.deviceAdd, Uint8List(2)))
       ..send(await signedMessage(c, Kind.manifest, Uint8List(3)))
       ..send(await manifestOf(c));
     var named = false;
