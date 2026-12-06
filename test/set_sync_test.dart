@@ -536,4 +536,64 @@ void main() {
       throwsStateError,
     );
   });
+
+  test('a change of a record of an earlier version of its type takes the '
+      'latest version the set holds', () async {
+    final memo2 = TypeDescription.fromJson({
+      'name': 'memo',
+      'doc': 'A memo.',
+      'texts': <String, Object?>{},
+      'kind': {
+        'axt.ObjectField': {
+          'name': 'org.example.Memo',
+          'version': 2,
+          'fields': [
+            for (final name in ['text', 'note'])
+              {
+                'name': name,
+                'doc': 'The $name.',
+                'texts': <String, Object?>{},
+                'required': true,
+                'kind': {'axt.StringField': <String, Object?>{}},
+              },
+            {
+              'name': 'mood',
+              'doc': 'The mood.',
+              'texts': <String, Object?>{},
+              'required': false,
+              'kind': {'axt.StringField': <String, Object?>{}},
+            },
+          ],
+        },
+      },
+    });
+    final store = MemoryStore();
+    final node = await AxtNode.open(
+      store: store,
+      signingSeed: a.seed,
+      manifest: manifest('Notes'),
+    );
+    final other = await open(c, 'Other');
+    final first = newRecordId();
+    await node.create(first, memo, {'text': 'one', 'note': 'n'});
+    await node.create(newRecordId(), memo2, {
+      'text': 'two',
+      'note': 'n',
+      'mood': 'calm',
+    });
+    await node.change(first, {'text': 'one', 'note': 'n', 'mood': 'glad'});
+    final file = await node.writeFile([
+      OutgoingRecord.deleted(first),
+    ], receiver: c.public);
+    final preview = await other.node.inspect(file);
+    final message = preview.file.records.singleWhere(
+      (m) => m.envelope.record!.id == first,
+    );
+    expect(message.envelope.kind, Kind.data);
+    // The record goes with the latest version of its type.
+    final fingerprint = SingleObjectHeader.parse(
+      Uint8List.sublistView(message.envelope.body),
+    ).fingerprint;
+    expect(fingerprint, memo2.fingerprint);
+  });
 }
