@@ -22,6 +22,7 @@ import 'manifest.dart';
 import 'proposals.dart';
 import 'records.dart';
 import 'relation_index.dart';
+import 'local_frames.dart';
 import 'qr.dart';
 import 'sealing.dart' as sealing;
 import 'shares.dart';
@@ -41,6 +42,7 @@ const List<String> implementedCategories = [
   'protocol',
   'shares',
   'qr',
+  'local',
 ];
 
 /// Categories under construction that a local run asks for too, with
@@ -142,6 +144,8 @@ final Map<String, _Operation> _operations = {
   'session': _session,
   'parse_qr': _parseQr,
   'qr_text': _qrText,
+  'hello_frame': _helloFrame,
+  'connection': _connection,
   'receive': _apply,
   'take_version': _takeVersion,
   'owed': _owed,
@@ -1531,3 +1535,47 @@ Future<Map<String, Object?>> _parseQr(Map<String, Object?> input) async {
 
 Future<Map<String, Object?>> _qrText(Map<String, Object?> input) async =>
     _accept({'text': qrTextOf(_bytes(input['payload']))});
+
+ConnectionRole _role(Object? role) => switch (role) {
+  'client' => ConnectionRole.client,
+  'server' => ConnectionRole.server,
+  _ => throw _BadRequest('role $role is neither client nor server'),
+};
+
+Future<Map<String, Object?>> _helloFrame(Map<String, Object?> input) async =>
+    _accept({
+      'frame': _hex(
+        await helloFrame(
+          _bytes(input['seed']),
+          _role(input['role']),
+          _bytes(input['certificate_sha256']),
+        ),
+      ),
+    });
+
+Future<Map<String, Object?>> _connection(Map<String, Object?> input) async {
+  final expected = input['expected_key'];
+  final session = ConnectionSession(
+    role: _role(input['role']),
+    certificateSha256: _bytes(input['certificate_sha256']),
+    expectedKey: expected == null ? null : _bytes(expected),
+  );
+  final steps = <ConnectionStep>[];
+  for (final frame in input['frames']! as List<Object?>) {
+    steps.addAll(await session.receive(_bytes(frame)));
+    if (session.closed) break;
+  }
+  steps.addAll(session.end());
+  return {
+    'steps': [
+      for (final step in steps)
+        switch (step) {
+          Opened() => 'open',
+          MessageTaken() => 'message',
+          Pinged() => 'ping',
+          TooLarge() => 'too_large',
+          Closed() => 'close',
+        },
+    ],
+  };
+}

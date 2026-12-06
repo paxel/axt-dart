@@ -1,6 +1,6 @@
 # Vectors
 
-`shares.json`, `bricks.json`, `records.json`, `types.json` and `qr.json` are those files of
+`shares.json`, `bricks.json`, `records.json`, `types.json`, `qr.json` and `local.json` are those files of
 `vectors/` of the AXT 0.3.1 release (https://github.com/paxel/axt/releases/tag/v0.3.1), whose
 vectors are those of 0.2.0, unchanged, under CC0-1.0 as all vectors of AXT are. `test/proposals_test.dart` plays the owner and proposer sessions
 of `shares.json`, and `test/shared_value_test.dart` its `shared_value` vectors;
