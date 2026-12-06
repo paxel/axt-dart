@@ -27,9 +27,7 @@ final class ServerCertificate {
       );
     final domain = ECDomainParameters('prime256v1');
     final generator = ECKeyGenerator()
-      ..init(
-        ParametersWithRandom(ECKeyGeneratorParameters(domain), random),
-      );
+      ..init(ParametersWithRandom(ECKeyGeneratorParameters(domain), random));
     final pair = generator.generateKeyPair();
     final privateKey = pair.privateKey;
     final publicKey = pair.publicKey.Q!.getEncoded(false);
