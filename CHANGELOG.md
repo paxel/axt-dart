@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - `QrPayload` builds the text of an AXT QR code and parses and checks a scanned one, and the library passes the conformance category `qr` ([axtdrt-1030](https://github.com/paxel/axt-dart/issues/39)).
+- The library runs a connection on the local network over TLS 1.3 with its own certificate, `HELLO`, `PING` and the timeouts, and passes the conformance category `local` ([axtdrt-1032](https://github.com/paxel/axt-dart/issues/41)).
 - A file carries the description of the type of each extension in its records that the app knows as a reader or got in an earlier file, so a receiver can read the extension ([axtdrt-1029](https://github.com/paxel/axt-dart/issues/38)).
 - `TypeDescription.encode`, `decode` and `decodeFrom` turn one value of the type into Avro binary bytes and back, also from another version of the type ([axtdrt-1028](https://github.com/paxel/axt-dart/issues/37)).
 - `RecordChange.kind` says whether a received record changed, was deleted, is there again, or was withdrawn ([axtdrt-1027](https://github.com/paxel/axt-dart/issues/36)).

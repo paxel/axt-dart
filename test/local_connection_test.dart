@@ -1,0 +1,138 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:axt_protocol/src/local_connection.dart';
+import 'package:test/test.dart';
+
+import 'key_fixtures.dart';
+
+void main() {
+  late TestKey server, client, other;
+  setUpAll(() async {
+    server = await TestKey.named('local server');
+    client = await TestKey.named('local client');
+    other = await TestKey.named('local other');
+  });
+
+  final loopback = InternetAddress.loopbackIPv4;
+
+  Future<LocalListener> listen({ConnectionTimes? times}) =>
+      LocalListener.bind(address: loopback, seed: server.seed, times: times);
+
+  test('both ends open, a message goes over, and the close arrives', () async {
+    final listener = await listen();
+    final accepted = listener.connections.first;
+    final near = await LocalConnection.connect(
+      addresses: [loopback],
+      port: listener.port,
+      seed: client.seed,
+      expectedKey: server.public,
+    );
+    final far = await accepted;
+    final nearEvents = StreamIterator(near.events);
+    final farEvents = StreamIterator(far.events);
+
+    expect(await nearEvents.moveNext(), isTrue);
+    expect((nearEvents.current as LocalOpened).key, server.public);
+    expect(await farEvents.moveNext(), isTrue);
+    expect((farEvents.current as LocalOpened).key, client.public);
+
+    final message = await deviceAdd(client, other);
+    near.send(message);
+    expect(await farEvents.moveNext(), isTrue);
+    expect((farEvents.current as LocalMessage).message, message);
+
+    await near.close();
+    expect(await farEvents.moveNext(), isTrue);
+    expect(farEvents.current, isA<LocalClosed>());
+    expect(await farEvents.moveNext(), isFalse);
+    expect(() => near.send(message), throwsStateError);
+    await listener.close();
+  });
+
+  test('a client closes when the server is not the key of the code', () async {
+    final listener = await listen();
+    final near = await LocalConnection.connect(
+      addresses: [loopback],
+      port: listener.port,
+      seed: client.seed,
+      expectedKey: other.public,
+    );
+    final events = await near.events.toList();
+    expect(events.single, isA<LocalClosed>());
+    expect(near.key, isNull);
+    await listener.close();
+  });
+
+  test('an address that does not answer is skipped', () async {
+    final listener = await listen();
+    final unused = await ServerSocket.bind(loopback, 0);
+    final closedPort = unused.port;
+    await unused.close();
+    final near = await LocalConnection.connect(
+      addresses: [InternetAddress('127.0.0.2'), loopback],
+      port: listener.port,
+      seed: client.seed,
+    );
+    expect((await near.events.first as LocalOpened).key, server.public);
+    await near.close();
+    await expectLater(
+      LocalConnection.connect(
+        addresses: [loopback],
+        port: closedPort,
+        seed: client.seed,
+      ),
+      throwsA(isA<SocketException>()),
+    );
+    await listener.close();
+  });
+
+  test('the server closes a connection that does not open in time', () async {
+    final listener = await listen(
+      times: const ConnectionTimes(
+        open: Duration(milliseconds: 300),
+        ping: Duration(seconds: 30),
+        idle: Duration(seconds: 90),
+      ),
+    );
+    final accepted = listener.connections.first;
+    // A TLS client that never sends its HELLO.
+    final silent = await SecureSocket.connect(
+      loopback,
+      listener.port,
+      context: SecurityContext(withTrustedRoots: false)
+        ..setAlpnProtocols(const ['axt/1'], false),
+      onBadCertificate: (_) => true,
+    );
+    silent.listen((_) {}, onError: (_) {});
+    final far = await accepted;
+    final closed = await far.events.last as LocalClosed;
+    expect(closed.reason, 'not open in time');
+    silent.destroy();
+    await listener.close();
+  });
+
+  test('PING frames keep an idle connection open', () async {
+    const times = ConnectionTimes(
+      open: Duration(seconds: 10),
+      ping: Duration(milliseconds: 100),
+      idle: Duration(milliseconds: 400),
+    );
+    final listener = await listen(times: times);
+    final accepted = listener.connections.first;
+    final near = await LocalConnection.connect(
+      addresses: [loopback],
+      port: listener.port,
+      seed: client.seed,
+      times: times,
+    );
+    final far = await accepted;
+    final nearEvents = <LocalEvent>[];
+    near.events.listen(nearEvents.add);
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    expect(nearEvents.single, isA<LocalOpened>());
+    expect(far.key, client.public);
+    await near.close();
+    await listener.close();
+  });
+}
