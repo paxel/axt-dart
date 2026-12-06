@@ -573,6 +573,14 @@ void joinTests() {
     );
     final atFirst = StreamIterator((await siblingIn).events);
     await next<ManifestReceived>(atFirst);
+    // Records between devices of one set do not go by offers.
+    await next<ManifestReceived>(StreamIterator(sibling.events));
+    await expectLater(
+      sibling.offer([(type: memo, count: 1)]),
+      throwsA(
+        isA<StateError>().having((e) => e.message, 'message', contains('set')),
+      ),
+    );
     await sibling.close();
     await firstListener.close();
 

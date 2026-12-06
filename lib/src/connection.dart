@@ -179,6 +179,9 @@ final class AxtConnection {
   final List<Uint8List> _chainRun = [];
   bool _announced = false;
 
+  /// Whether the other end is another device of the app's own set.
+  bool _sibling = false;
+
   /// Whether the app was told the other app's name.
   bool _nameShown = false;
 
@@ -265,7 +268,7 @@ final class AxtConnection {
     final receiver = await node._receiver();
     final own = await node._ownSet();
     final hex = _hex(key);
-    final sibling = own.current.contains(hex);
+    final sibling = _sibling = own.current.contains(hex);
     final state = sibling ? KeyState.current : receiver.stateOf(hex);
     if (state == KeyState.removed || own.removed.contains(hex)) {
       await _close('the other app is a removed key');
@@ -405,6 +408,7 @@ final class AxtConnection {
       return false;
     }
     _accepted = state == KeyState.current;
+    _sibling = own.current.contains(hex);
     _events.add(PeerConnected(_peer!, shortFingerprint(_peer!), !_accepted));
     return true;
   }
@@ -587,7 +591,15 @@ final class AxtConnection {
       _showName(live.peerAppName);
     }
     if (received.waiting case final waiting?) {
-      _events.add(OfferWaiting(waiting.offerId, waiting.types));
+      if (_sibling) {
+        // Between devices of one set records go by the set's exchange,
+        // which the library does not run in a connection yet.
+        for (final answer in await live.answerOffer(waiting.offerId, {})) {
+          _local.send(answer);
+        }
+      } else {
+        _events.add(OfferWaiting(waiting.offerId, waiting.types));
+      }
     }
     if (received.answer case final answer?) {
       _events.add(
@@ -659,6 +671,12 @@ final class AxtConnection {
         );
         return;
       }
+      if (_sibling) {
+        done.completeError(
+          StateError('no offer to another device of the app\'s set'),
+        );
+        return;
+      }
       final offerId = newRecordId();
       _local.send(
         await live.offer(offerId, [
@@ -682,6 +700,12 @@ final class AxtConnection {
       final live = _live;
       if (_ended || live == null) {
         done.completeError(StateError('the connection is not open'));
+        return;
+      }
+      if (_sibling) {
+        done.completeError(
+          StateError('no records to another device of the app\'s set'),
+        );
         return;
       }
       for (final record in records) {
