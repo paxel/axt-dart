@@ -235,4 +235,18 @@ void main() {
     // The announcement at once and the one a second later.
     expect(sent, hasLength(2));
   });
+
+  test('a browser that cannot bind its port reports the error', () async {
+    // A socket that does not share its port keeps others from it.
+    final holder = await RawDatagramSocket.bind(
+      InternetAddress.anyIPv4,
+      0,
+      reuseAddress: false,
+    );
+    await expectLater(
+      MdnsDiscovery(port: holder.port).browse(),
+      emitsError(isA<SocketException>()),
+    );
+    holder.close();
+  });
 }
