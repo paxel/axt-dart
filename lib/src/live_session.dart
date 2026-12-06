@@ -335,7 +335,7 @@ final class LiveApp {
         replies: [await _error(message, ErrorCode.signatureInvalid)],
       );
     }
-    if (isChain) return _chain(message);
+    if (isChain) return _chain([message]);
     if (kind == Kind.deviceJoin) return Received();
     final sender = _hex(envelope.sender);
     final state = _receiver.stateOf(sender);
@@ -388,12 +388,16 @@ final class LiveApp {
     Kind.proposalReply,
   }.contains(kind);
 
-  Future<Received> _chain(Uint8List message) async {
-    final outcome = await _receiver.receiveChain([message]);
-    final result = outcome.results.single;
+  /// Takes [chain], a run of `DEVICE_ADD` and `DEVICE_REMOVE` messages of
+  /// the other app, as one chain (keys.md, section 5.5).
+  Future<Received> receiveChain(List<Uint8List> chain) => _chain(chain);
+
+  Future<Received> _chain(List<Uint8List> chain) async {
+    final outcome = await _receiver.receiveChain(chain);
     final replies = <Uint8List>[];
-    if (result == ChangeResult.deviceRejected) {
-      final error = await _error(message, ErrorCode.deviceRejected);
+    for (var i = 0; i < chain.length; i++) {
+      if (outcome.results[i] != ChangeResult.deviceRejected) continue;
+      final error = await _error(chain[i], ErrorCode.deviceRejected);
       if (_signedManifest) {
         replies.add(error);
       } else {

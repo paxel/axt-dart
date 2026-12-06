@@ -172,6 +172,8 @@ final class AxtConnection {
   bool _accepted = false;
   bool _ended = false;
   final List<Uint8List> _held = [];
+  final List<Uint8List> _chainRun = [];
+  bool _announced = false;
   late final _NodeRecords _records = _NodeRecords(_node, _handlers);
   late Uint8List _manifestBody;
 
@@ -213,6 +215,7 @@ final class AxtConnection {
           final error = await _live?.tooLarge(hash);
           if (error != null) _local.send(error);
         case LocalClosed(:final reason):
+          if (_chainRun.isNotEmpty && _live != null) await _takeChainRun();
           await _end(reason);
       }
     } on Object catch (e) {
@@ -240,6 +243,9 @@ final class AxtConnection {
     }
     // The key of another device of the set needs no confirmation.
     _accepted = state == KeyState.current || _joinWaits;
+    // An unknown key is a first contact only if its chain does not place
+    // it (keys.md, section 5.5): it is announced after the chain.
+    _announced = _accepted;
     final manifest = _manifestBody = AvroCodec(
       writer: axtSchema('axt.Manifest'),
     ).encodeSingleObject(await node._transaction(node._revisedManifest));
@@ -254,13 +260,9 @@ final class AxtConnection {
       records: _records,
       askUser: true,
     );
-    _events.add(
-      PeerConnected(
-        key,
-        shortFingerprint(key),
-        state == KeyState.unknown && !_joinWaits,
-      ),
-    );
+    if (_announced) {
+      _events.add(PeerConnected(key, shortFingerprint(key), false));
+    }
     if (_joinTo case final member?) {
       await _sendJoin(member);
     } else if (!_joinWaits) {
@@ -300,12 +302,89 @@ final class AxtConnection {
       return;
     }
     if (_joinWaits) return;
+    if (_isChange(message)) {
+      _chainRun.add(message);
+      return;
+    }
+    if (_chainRun.isNotEmpty) await _takeChainRun();
+    if (_ended) return;
+    if (!_announced && !await _announce()) return;
     if (!_accepted) {
       await _peekManifest(message);
       if (_held.length < heldMessages) _held.add(message);
       return;
     }
     await _process(message);
+  }
+
+  static bool _isChange(Uint8List message) {
+    try {
+      final kind = decodeMessage(message).kind;
+      return kind == Kind.deviceAdd || kind == Kind.deviceRemove;
+    } on AxtException {
+      return false;
+    }
+  }
+
+  /// Takes the run of additions and removals that came before the message
+  /// of another kind as one chain: those of the app's own set for the set,
+  /// the others for the senders it knows (`spec/keys.md`, section 5.5).
+  Future<void> _takeChainRun() async {
+    final run = List.of(_chainRun);
+    _chainRun.clear();
+    final node = _node;
+    final live = _live!;
+    final (own, received) = await node._transaction(() async {
+      final own = await node._takeOwnChanges(run);
+      final rest = [
+        for (final message in run)
+          if (!own.ofSet.contains(message)) message,
+      ];
+      Received? received;
+      if (rest.isNotEmpty) {
+        final receiver = await node._receiver();
+        live.receiver = receiver;
+        received = await live.receiveChain(rest);
+        await node._saveSenders(receiver);
+      }
+      return (own, received);
+    });
+    if (own.removed) {
+      _removed();
+      return;
+    }
+    received?.replies.forEach(_local.send);
+    if (received?.close ?? false) {
+      await _close('the other app is a removed key');
+    }
+  }
+
+  /// Tells the app who the other app is, after its chain; gives whether
+  /// the connection goes on.
+  Future<bool> _announce() async {
+    _announced = true;
+    final node = _node;
+    final hex = _hex(_peer!);
+    final own = await node._ownSet();
+    final state = own.current.contains(hex)
+        ? KeyState.current
+        : (await node._receiver()).stateOf(hex);
+    if (state == KeyState.removed || own.removed.contains(hex)) {
+      await _close('the other app is a removed key');
+      return false;
+    }
+    _accepted = state == KeyState.current;
+    _events.add(PeerConnected(_peer!, shortFingerprint(_peer!), !_accepted));
+    return true;
+  }
+
+  /// Ends the connection because the app's own key was removed from its
+  /// set: it sends nothing more, not even the acknowledgements.
+  void _removed() {
+    if (_ended) return;
+    _events.add(const RemovedFromSet());
+    unawaited(_local.close());
+    unawaited(_end('this device was removed from its set'));
   }
 
   /// The member's part: a `DEVICE_JOIN` on a join listener, answered by
@@ -460,7 +539,6 @@ final class AxtConnection {
   Future<void> _process(Uint8List message) async {
     final live = _live!;
     final node = _node;
-    if (await _ownChange(message)) return;
     final hadManifest = live.hasPeerManifest;
     final received = await node._transaction(() async {
       final receiver = await node._receiver();
@@ -494,30 +572,6 @@ final class AxtConnection {
       _local.send(ack);
     }
     if (received.close) await _close('the other app is a removed key');
-  }
-
-  /// Takes [message] for the app's own set if it is an addition or a
-  /// removal of it; gives whether it was.
-  Future<bool> _ownChange(Uint8List message) async {
-    final Envelope envelope;
-    try {
-      envelope = decodeMessage(message);
-    } on AxtException {
-      return false;
-    }
-    if (envelope.kind != Kind.deviceAdd && envelope.kind != Kind.deviceRemove) {
-      return false;
-    }
-    final node = _node;
-    final own = await node._transaction(() => node._takeOwnChanges([message]));
-    if (own.removed) {
-      _events.add(const RemovedFromSet());
-      // A removed device sends nothing more, not even the acknowledgements.
-      await _local.close();
-      await _end('this device was removed from its set');
-      return true;
-    }
-    return own.ofSet.isNotEmpty;
   }
 
   /// The user accepted the key of a first contact

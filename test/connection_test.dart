@@ -441,6 +441,116 @@ void joinTests() {
     expect(fromMember.firstContact, isFalse);
   });
 
+  test('another app that knows the member takes the new device', () async {
+    final member = await app(a, 'Notes');
+    final other = await app(c, 'Other');
+    final otherListener = await other.node.listen(
+      handlers: other.handlers,
+      address: loopback,
+    );
+    final incoming = StreamIterator(otherListener.connections);
+    Future<StreamIterator<ConnectionEvent>> meet(App app) async {
+      final connecting = app.node.connect(
+        addresses: [loopback],
+        port: otherListener.port,
+        handlers: app.handlers,
+      );
+      await incoming.moveNext();
+      final connection = incoming.current;
+      final events = StreamIterator(connection.events);
+      final connected = await next<PeerConnected>(events);
+      if (connected.firstContact) await connection.acceptPeer();
+      await next<ManifestReceived>(events);
+      await (await connecting).close();
+      await next<ConnectionEnded>(events);
+      return events;
+    }
+
+    await meet(member);
+    final device = await app(b, 'Notes');
+    final (_, nearEvents, far, farEvents, listener) = await scan(
+      member,
+      device,
+    );
+    await next<JoinRequested>(farEvents);
+    await far.acceptJoin();
+    await next<Joined>(nearEvents);
+    await listener.close();
+
+    // The device's chain places its key before the other app decides.
+    final connecting = device.node.connect(
+      addresses: [loopback],
+      port: otherListener.port,
+      handlers: device.handlers,
+    );
+    await incoming.moveNext();
+    final events = StreamIterator(incoming.current.events);
+    expect((await next<PeerConnected>(events)).firstContact, isFalse);
+    await (await connecting).close();
+    await otherListener.close();
+  });
+
+  test('a chain is taken whole, link by link backwards', () async {
+    // a adds b, b adds the newest device; another app knows only the newest.
+    final first = await app(a, 'Notes');
+    final second = await app(b, 'Notes');
+    final newest = await app(await TestKey.named('join newest'), 'Notes');
+    for (final (member, device) in [(first, second), (second, newest)]) {
+      final (_, nearEvents, far, farEvents, listener) = await scan(
+        member,
+        device,
+      );
+      await next<JoinRequested>(farEvents);
+      await far.acceptJoin();
+      await next<Joined>(nearEvents);
+      await listener.close();
+    }
+    // The second device brings its chain to the first.
+    final firstListener = await first.node.listen(
+      handlers: first.handlers,
+      address: loopback,
+    );
+    final siblingIn = firstListener.connections.first;
+    final sibling = await second.node.connect(
+      addresses: [loopback],
+      port: firstListener.port,
+      handlers: second.handlers,
+    );
+    final atFirst = StreamIterator((await siblingIn).events);
+    await next<ManifestReceived>(atFirst);
+    await sibling.close();
+    await firstListener.close();
+
+    final other = await app(c, 'Other');
+    final otherListener = await other.node.listen(
+      handlers: other.handlers,
+      address: loopback,
+    );
+    final incoming = StreamIterator(otherListener.connections);
+    var connecting = newest.node.connect(
+      addresses: [loopback],
+      port: otherListener.port,
+      handlers: newest.handlers,
+    );
+    await incoming.moveNext();
+    var events = StreamIterator(incoming.current.events);
+    expect((await next<PeerConnected>(events)).firstContact, isTrue);
+    await incoming.current.acceptPeer();
+    await next<ManifestReceived>(events);
+    await (await connecting).close();
+
+    connecting = first.node.connect(
+      addresses: [loopback],
+      port: otherListener.port,
+      handlers: first.handlers,
+    );
+    await incoming.moveNext();
+    events = StreamIterator(incoming.current.events);
+    expect((await next<PeerConnected>(events)).firstContact, isFalse);
+    await (await connecting).close();
+    await otherListener.close();
+  });
+
   test('a declined join reaches the new device', () async {
     final member = await app(a, 'Notes');
     final device = await app(b, 'Notes');
@@ -589,7 +699,17 @@ void removalTests() {
       final rawEvents = StreamIterator(raw.events);
       await rawEvents.moveNext();
       final atDevice = StreamIterator((await incoming).events);
-      raw.send(removal);
+      // The removal comes as the member's chain, before its manifest.
+      raw
+        ..send(removal)
+        ..send(
+          await signedMessage(
+            a,
+            Kind.manifest,
+            AvroCodec(writer: axtSchema('axt.Manifest'))
+                .encodeSingleObject({...manifest('Notes'), 'revision': 1}),
+          ),
+        );
       var removed = false;
       while (await atDevice.moveNext().timeout(const Duration(seconds: 10))) {
         if (atDevice.current is RemovedFromSet) removed = true;
