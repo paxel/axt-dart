@@ -249,4 +249,33 @@ void main() {
     expect(ended.whereType<LocalOpened>(), isEmpty);
     await listener.close();
   });
+
+  test('a handshake that ends after the listener closed is closed', () async {
+    final listener = await listen();
+    final tcp = await RawSocket.connect(loopback, listener.port);
+    // The listener takes the TCP connection before it closes.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await listener.close();
+    final context = SecurityContext(withTrustedRoots: false)
+      ..setAlpnProtocols(const [alpnProtocol], false);
+    final socket = await RawSecureSocket.secure(
+      tcp,
+      context: context,
+      onBadCertificate: (_) => true,
+    );
+    final closed = Completer<void>();
+    socket.listen(
+      (event) {
+        if (event == RawSocketEvent.read) socket.read();
+        if (event == RawSocketEvent.readClosed && !closed.isCompleted) {
+          closed.complete();
+        }
+      },
+      onDone: () {
+        if (!closed.isCompleted) closed.complete();
+      },
+    );
+    await closed.future.timeout(const Duration(seconds: 10));
+    await socket.close();
+  });
 }

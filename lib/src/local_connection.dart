@@ -385,8 +385,8 @@ final class _Tls {
           if (bytes != null) onData(bytes);
         } else if (event == RawSocketEvent.write) {
           _flush();
-        } else if (event == RawSocketEvent.readClosed ||
-            event == RawSocketEvent.closed) {
+        } else if (event == RawSocketEvent.readClosed) {
+          // A socket that closes whole ends its stream: onDone.
           finish();
         }
       },
