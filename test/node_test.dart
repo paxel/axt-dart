@@ -311,13 +311,13 @@ void main() {
       final file = await sender.writeFile([
         OutgoingRecord(newRecordId(), memo, {'text': 'x', 'note': ''}),
       ]);
-      final later = Completer<void>();
+      final later = Completer<Uint8List>();
       await reader.apply(
         await reader.inspect(file),
         acceptSender: true,
         onRecord: (_) async {
           Timer.run(() {
-            later.complete(reader.writeFile(const []).then((_) {}));
+            later.complete(reader.writeFile(const []));
           });
         },
         currentValue: (_, _) async => null,
