@@ -316,9 +316,9 @@ void main() {
         await reader.inspect(file),
         acceptSender: true,
         onRecord: (_) async {
-          Timer.run(
-            () => later.complete(reader.writeFile(const []).then((_) {})),
-          );
+          Timer.run(() {
+            later.complete(reader.writeFile(const []).then((_) {}));
+          });
         },
         currentValue: (_, _) async => null,
       );
