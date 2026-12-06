@@ -317,6 +317,29 @@ void main() {
     expect(other.data[id], value);
   });
 
+  test('a record of the set shared again after a withdrawal is taken '
+      'again', () async {
+    final app = await open(a, 'Notes');
+    final other = await open(c, 'Other');
+    final id = newRecordId();
+    final value = {'text': 'one', 'note': 'n'};
+    await app.node.create(id, memo, value);
+    Future<void> file(List<OutgoingRecord> shared) async => other.node.apply(
+      await other.node.inspect(
+        await app.node.writeFile(shared, receiver: c.public),
+      ),
+      acceptSender: true,
+      onRecord: other.handlers.onRecord,
+      currentValue: other.handlers.currentValue,
+    );
+    await file([OutgoingRecord(id, memo, value)]);
+    expect(other.data[id], value);
+    await file(const []);
+    expect(other.data[id], isNull);
+    await file([OutgoingRecord(id, memo, value)]);
+    expect(other.data[id], value);
+  });
+
   test('a lone device keeps its changes through a reopen, and a change '
       'that changes nothing takes no stamp', () async {
     var app = await open(a, 'Notes');

@@ -1213,6 +1213,9 @@ final class AxtNode {
     }
     await _index(_hex(publicKey), id, value, recordType?.schema);
     final digest = _hex(crypto.sha256.convert(whole).bytes);
+    if (setVersion != null && to != null) {
+      setVersion = await _shareAgain(device!, id, setVersion, to);
+    }
     var version = setVersion ?? await _versionOf(id, digest);
     if (setVersion != null) {
       await _store.write(
@@ -1223,8 +1226,6 @@ final class AxtNode {
     final withdrawal = to == null
         ? null
         : await _store.read('withdrawal/$to/$id');
-    // A record of the set shared again needs a new state stamp, which the
-    // set device does not take yet (shares.md, 6.2).
     if (setVersion == null &&
         withdrawal != null &&
         (_decode(withdrawal)! as int) >= version) {
@@ -1244,6 +1245,42 @@ final class AxtNode {
       );
     }
     return (kind, RecordRef(record.id, version), body);
+  }
+
+  /// The version of the record [id] of the set toward [to], whose state
+  /// stamp is [version]: where the record was withdrawn from [to] at that
+  /// version or above, it is shared again and takes a new state stamp after
+  /// the versions of all its withdrawals (`spec/shares.md`, section 6.2;
+  /// `spec/sync.md`, section 3.3, occasion 8).
+  Future<int> _shareAgain(
+    SetDevice device,
+    String id,
+    int version,
+    String to,
+  ) async {
+    final last = await _store.read('withdrawal/$to/$id');
+    if (last == null || (_decode(last)! as int) < version) return version;
+    final withdrawals = <int>[
+      for (final key in await _store.list('withdrawal/'))
+        if (key.endsWith('/$id')) _decode((await _store.read(key))!)! as int,
+    ];
+    final held = device.records[id]!;
+    final stamped = sync.withdrawalStamp(
+      shareAgain: true,
+      stateStamp: held.state.stateStamp,
+      withdrawals: withdrawals,
+      nowMs: _clock().millisecondsSinceEpoch,
+      highest: device.highest,
+      r: _random.nextInt(32768),
+    );
+    final stamp = stamped.version;
+    if (stamp == null) {
+      throw StateError('no stamp is left for the record shared again');
+    }
+    held.state = held.state.withStateStamp(stamp);
+    device.highest = stamped.highest;
+    await _saveSet(device);
+    return stamp;
   }
 
   /// Writes an AXT file of [shared], the app's records shared with
