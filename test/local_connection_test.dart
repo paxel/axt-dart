@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:axt_protocol/src/certificate.dart';
 import 'package:axt_protocol/src/local_connection.dart';
 import 'package:test/test.dart';
 
@@ -157,5 +158,73 @@ void main() {
     expect(far.key, client.public);
     await near.close();
     await listener.close();
+  });
+
+  group('a connection that cannot open', () {
+    const times = ConnectionTimes(
+      open: Duration(milliseconds: 500),
+      ping: Duration(seconds: 30),
+      idle: Duration(seconds: 90),
+    );
+
+    test('a server that never answers the handshake', () async {
+      final server = await ServerSocket.bind(loopback, 0);
+      final held = <Socket>[];
+      server.listen(held.add);
+      await expectLater(
+        LocalConnection.connect(
+          addresses: [loopback],
+          port: server.port,
+          seed: client.seed,
+          times: times,
+        ),
+        throwsA(isA<SocketException>()),
+      );
+      for (final s in held) {
+        s.destroy();
+      }
+      await server.close();
+    });
+
+    test('a server that does not speak TLS', () async {
+      final server = await ServerSocket.bind(loopback, 0);
+      server.listen((socket) {
+        socket
+          ..add(List.filled(64, 0x41))
+          ..destroy();
+      });
+      await expectLater(
+        LocalConnection.connect(
+          addresses: [loopback],
+          port: server.port,
+          seed: client.seed,
+          times: times,
+        ),
+        throwsA(isA<SocketException>()),
+      );
+      await server.close();
+    });
+
+    test('a TLS server without the protocol axt/1', () async {
+      final certificate = ServerCertificate.generate();
+      final context = SecurityContext(withTrustedRoots: false)
+        ..useCertificateChainBytes(certificate.certificatePem)
+        ..usePrivateKeyBytes(certificate.privateKeyPem);
+      final server = await SecureServerSocket.bind(loopback, 0, context);
+      server.listen((_) {}, onError: (_) {});
+      final connection = await LocalConnection.connect(
+        addresses: [loopback],
+        port: server.port,
+        seed: client.seed,
+        times: times,
+      );
+      final events = await connection.events.toList();
+      expect(events.single, isA<LocalClosed>());
+      expect(
+        (events.single as LocalClosed).reason,
+        contains('was not selected'),
+      );
+      await server.close();
+    });
   });
 }
