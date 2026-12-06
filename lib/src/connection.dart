@@ -245,7 +245,7 @@ final class AxtConnection {
 
   Future<void> _on(LocalEvent event) async {
     if (_ended) return;
-    try {
+    await _guarded(() async {
       switch (event) {
         case LocalOpened(:final key):
           await _opened(key);
@@ -258,9 +258,16 @@ final class AxtConnection {
           if (_chainRun.isNotEmpty && _live != null) await _takeChainRun();
           await _end(reason);
       }
+    });
+  }
+
+  /// Runs [step]; when it fails, the connection closes. A message the app
+  /// could not take stays unacknowledged; the other app sends it again in a
+  /// later connection.
+  Future<void> _guarded(Future<void> Function() step) async {
+    try {
+      await step();
     } on Object catch (e) {
-      // A message the app could not take stays unacknowledged; the other
-      // app sends it again in a later connection.
       await _close('the message could not be processed: $e');
     }
   }
@@ -702,11 +709,7 @@ final class AxtConnection {
     _held.clear();
     for (final message in held) {
       if (_ended) return;
-      try {
-        await _process(message);
-      } on Object catch (e) {
-        await _close('the message could not be processed: $e');
-      }
+      await _guarded(() => _process(message));
     }
   });
 
