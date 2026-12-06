@@ -227,4 +227,26 @@ void main() {
       await server.close();
     });
   });
+
+  test('a connection that ends in the middle of a frame is closed', () async {
+    final listener = await listen();
+    final accepted = listener.connections.first;
+    final context = SecurityContext(withTrustedRoots: false)
+      ..setAlpnProtocols(const [alpnProtocol], false);
+    final socket = await SecureSocket.connect(
+      loopback,
+      listener.port,
+      context: context,
+      onBadCertificate: (_) => true,
+    );
+    final far = await accepted;
+    final events = far.events.toList();
+    socket.add(const [1, 0, 0]);
+    await socket.flush();
+    await socket.close();
+    final ended = await events;
+    expect(ended.last, isA<LocalClosed>());
+    expect(ended.whereType<LocalOpened>(), isEmpty);
+    await listener.close();
+  });
 }
