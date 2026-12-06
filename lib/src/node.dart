@@ -1,6 +1,6 @@
 /// The public face of the library: one installation of an app that speaks
-/// AXT through files, keeping its AXT state in the app's store
-/// (`docs/adr/0001-the-public-api.md`).
+/// AXT through files and live connections on the local network, keeping its
+/// AXT state in the app's store (`docs/adr/0001-the-public-api.md`).
 library;
 
 import 'dart:async';
