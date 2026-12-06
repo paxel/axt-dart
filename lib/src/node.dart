@@ -28,7 +28,7 @@ import 'qr.dart';
 import 'record_decoder.dart' show parseTypeSchema;
 import 'records.dart';
 import 'relation_index.dart';
-import 'siblings.dart' show SetDevice, SetRecord, uuidKey;
+import 'siblings.dart' show OnDelete, SetDevice, SetRecord, uuidKey;
 import 'signing.dart';
 import 'sync.dart' as sync;
 import 'type_description.dart';

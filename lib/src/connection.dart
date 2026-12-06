@@ -592,14 +592,28 @@ final class AxtConnection {
     final live = _live!;
     final node = _node;
     final hadManifest = live.hasPeerManifest;
-    final received = await node._transaction(() async {
+    final (received, forwards) = await node._transaction(() async {
       final receiver = await node._receiver();
       live.receiver = receiver;
       _records.sender = receiver.currentSenderOf(_hex(_peer!))?.name ?? '';
       final received = await live.receive(message);
       await node._saveSenders(receiver);
-      return received;
+      // What the app took from the other app goes on to its siblings
+      // (sync.md, sections 17.2 and 20.3).
+      final kind = decodeMessage(message).kind;
+      final taken = switch (kind) {
+        Kind.manifest => live.hasPeerManifest,
+        Kind.deviceAdd || Kind.deviceRemove => true,
+        Kind.data || Kind.delete || Kind.withdraw => received.outcome != null,
+        _ => false,
+      };
+      if (!taken) return (received, const <_ToSibling>[]);
+      final text = kind == Kind.data
+          ? live.writerText(decodeMessage(message).body)
+          : null;
+      return (received, await node._takeOfOther(message, text));
     });
+    node._toSiblings(forwards);
     for (final reply in received.replies) {
       _local.send(reply);
     }

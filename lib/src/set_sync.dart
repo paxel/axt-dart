@@ -30,6 +30,9 @@ extension _SetSync on AxtNode {
             if (k != key) k,
         ]..sort(),
         removed: own.removed,
+        // The devices of one set choose alike (sync.md, section 22.3).
+        onDelete: _onDelete(_policy.deleteWithLocalChanges),
+        onWithdraw: _onDelete(_policy.withdrawWithLocalChanges),
       );
     }
     final counted = await _store.read('stamp');
@@ -44,6 +47,11 @@ extension _SetSync on AxtNode {
     }
     return _setDevice = device;
   }
+
+  static OnDelete _onDelete(DeleteWithLocalChanges choice) => switch (choice) {
+    DeleteWithLocalChanges.delete => OnDelete.delete,
+    DeleteWithLocalChanges.keep => OnDelete.keep,
+  };
 
   /// The app's set device if the app has one in its store, or null.
   Future<SetDevice?> _heldSet() async =>
@@ -96,6 +104,23 @@ extension _SetSync on AxtNode {
     await _saveSet(device);
     return out;
   }
+
+  /// A message that another app sent this device itself, in a live
+  /// connection or, with [file], in a file (`spec/sync.md`, sections 17.2
+  /// and 20): the set device keeps it and forwards it to the siblings;
+  /// [text] is the writer schema of a `DATA`. The app answers the other app
+  /// itself; the set device answers nothing. Runs in the caller's
+  /// transaction.
+  Future<List<_ToSibling>> _takeOfOther(
+    Uint8List message,
+    String? text, {
+    bool file = false,
+  }) => _setStep((device, _) async {
+    device.meet(_hex(decodeMessage(message).sender));
+    final did = await device.take(message, text, file: file);
+    device.dropAppAcks();
+    return did.sent;
+  });
 
   /// The key in the `to` of the body of [message], as hexadecimal text.
   static String _addresseeOf(Uint8List message) {

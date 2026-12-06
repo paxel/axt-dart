@@ -1149,6 +1149,17 @@ final class SetDevice {
     return _senders[_serial] = OtherSender(_serial, key);
   }
 
+  /// Makes the key [key] of another app, which the app accepted
+  /// (`spec/keys.md`, section 3.2), a known sender of the device, if it is
+  /// not one yet.
+  void meet(String key) {
+    if (_senderOf(key) == null) _newSender(key);
+  }
+
+  /// Drops the acknowledgements the device owes other apps: an app that
+  /// answers other apps itself sends its own.
+  void dropAppAcks() => _appAcks = {};
+
   OtherSender? _senderOf(String key) {
     final known = _book.senderOf(key);
     return known == null ? null : _senders[known.serial];

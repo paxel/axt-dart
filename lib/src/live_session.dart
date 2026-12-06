@@ -849,6 +849,15 @@ final class LiveApp {
     return Received(outcome: applied.outcome);
   }
 
+  /// The schema text of the accepted type that the `DATA` body [body],
+  /// which the session processed to an outcome, is written in.
+  String writerText(Uint8List body) {
+    final fingerprint = SingleObjectHeader.parse(body).fingerprint;
+    return _current.values
+        .firstWhere((c) => c.schema.crc64 == fingerprint)
+        .text;
+  }
+
   /// Sends the acknowledgements it owes: the entries, and the `ACK`.
   Future<(List<AckEntry>, List<Uint8List>)> flushAcks() async {
     final entries = List.of(_owedAcks);
