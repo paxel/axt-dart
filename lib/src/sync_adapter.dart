@@ -796,6 +796,11 @@ Future<Map<String, Object?>> _play(
   return answer;
 }
 
+/// Whether a session rebuilds the device from its snapshot before each
+/// step, which shows that the snapshot keeps its whole state; set by
+/// `AXT_SNAPSHOT_EVERY_STEP=1`, and by the tests.
+bool snapshotEveryStep = Platform.environment['AXT_SNAPSHOT_EVERY_STEP'] == '1';
+
 /// A session of a device with its siblings (section 5.14): the answer of
 /// each step.
 Future<Map<String, Object?>> siblingsOp(
@@ -804,9 +809,7 @@ Future<Map<String, Object?>> siblingsOp(
 ) async {
   final v = input['device']! as Map<String, Object?>;
   var device = await _deviceOf(v, bytes);
-  // With AXT_SNAPSHOT_EVERY_STEP=1 the device is rebuilt from its snapshot
-  // before each step, which shows that the snapshot keeps its whole state.
-  final everyStep = Platform.environment['AXT_SNAPSHOT_EVERY_STEP'] == '1';
+  final everyStep = snapshotEveryStep;
   final seed = unhex(v['seed']! as String);
   final steps = <Map<String, Object?>>[];
   for (final step in input['steps']! as List<Object?>) {

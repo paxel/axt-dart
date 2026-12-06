@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:axt_protocol/src/bricks.dart' show descriptionToJson;
 import 'package:axt_protocol/src/conformance_adapter.dart' show answer;
 import 'package:axt_protocol/src/envelope.dart';
+import 'package:axt_protocol/src/sync_adapter.dart' show snapshotEveryStep;
 import 'package:crypto/crypto.dart';
 import 'package:test/test.dart';
 
@@ -197,39 +198,49 @@ void main() {
       (jsonDecode(File('test/vectors/sync.json').readAsStringSync())
               as Map<String, Object?>)['vectors']!
           as List<Object?>;
-  for (final vector in vectors.cast<Map<String, Object?>>()) {
-    test(vector['id'], () async {
-      final reply = await answer({
-        'id': vector['id'],
-        'op': vector['op'],
-        'input': vector['input'],
-      });
-      final expected = vector['expected']! as Map<String, Object?>;
-      final output = reply['output']! as Map<String, Object?>;
-      if (vector['op'] != 'siblings') {
-        expect(output, expected);
-        return;
-      }
-      final want = (expected['steps']! as List).cast<Map<String, Object?>>();
-      final got = (output['steps']! as List).cast<Map<String, Object?>>();
-      expect(got, hasLength(want.length));
-      for (var i = 0; i < want.length; i++) {
-        if (!want[i].containsKey('sent')) {
-          expect(got[i], want[i], reason: 'step $i');
-          continue;
+  for (final (everyStep, vector) in [
+    for (final everyStep in [false, true])
+      for (final vector in vectors.cast<Map<String, Object?>>())
+        (everyStep, vector),
+  ]) {
+    if (everyStep && vector['op'] != 'siblings') continue;
+    test(
+      '${vector['id']}${everyStep ? ' (snapshot every step)' : ''}',
+      () async {
+        snapshotEveryStep = everyStep;
+        addTearDown(() => snapshotEveryStep = false);
+        final reply = await answer({
+          'id': vector['id'],
+          'op': vector['op'],
+          'input': vector['input'],
+        });
+        final expected = vector['expected']! as Map<String, Object?>;
+        final output = reply['output']! as Map<String, Object?>;
+        if (vector['op'] != 'siblings') {
+          expect(output, expected);
+          return;
         }
-        final sent = [
-          ...(want[i]['sent']! as List).cast<Map<String, Object?>>(),
-        ]..sort((a, b) => sortedJson(a).compareTo(sortedJson(b)));
-        final w = {
-          ...want[i],
-          'sent': sent,
-          'passed': [
-            ...(want[i]['passed']! as List).cast<Map<String, Object?>>(),
-          ]..sort((a, b) => sortedJson(a).compareTo(sortedJson(b))),
-        };
-        expect(meaning(got[i]), w, reason: 'step $i');
-      }
-    });
+        final want = (expected['steps']! as List).cast<Map<String, Object?>>();
+        final got = (output['steps']! as List).cast<Map<String, Object?>>();
+        expect(got, hasLength(want.length));
+        for (var i = 0; i < want.length; i++) {
+          if (!want[i].containsKey('sent')) {
+            expect(got[i], want[i], reason: 'step $i');
+            continue;
+          }
+          final sent = [
+            ...(want[i]['sent']! as List).cast<Map<String, Object?>>(),
+          ]..sort((a, b) => sortedJson(a).compareTo(sortedJson(b)));
+          final w = {
+            ...want[i],
+            'sent': sent,
+            'passed': [
+              ...(want[i]['passed']! as List).cast<Map<String, Object?>>(),
+            ]..sort((a, b) => sortedJson(a).compareTo(sortedJson(b))),
+          };
+          expect(meaning(got[i]), w, reason: 'step $i');
+        }
+      },
+    );
   }
 }
