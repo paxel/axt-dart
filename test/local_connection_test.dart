@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:axt_protocol/src/local_connection.dart';
 import 'package:test/test.dart';
@@ -41,6 +42,12 @@ void main() {
     near.send(message);
     expect(await farEvents.moveNext(), isTrue);
     expect((farEvents.current as LocalMessage).message, message);
+
+    // Larger than what one write takes, so the rest waits for the socket.
+    final large = Uint8List(600000)..fillRange(0, 600000, 7);
+    near.send(large);
+    expect(await farEvents.moveNext(), isTrue);
+    expect((farEvents.current as LocalMessage).message, large);
 
     await near.close();
     expect(await farEvents.moveNext(), isTrue);
@@ -109,6 +116,22 @@ void main() {
     final closed = await far.events.last as LocalClosed;
     expect(closed.reason, 'not open in time');
     silent.destroy();
+    await listener.close();
+  });
+
+  test('the server drops a TCP connection whose handshake stalls', () async {
+    final listener = await listen(
+      times: const ConnectionTimes(
+        open: Duration(milliseconds: 300),
+        ping: Duration(seconds: 30),
+        idle: Duration(seconds: 90),
+      ),
+    );
+    final tcp = await Socket.connect(loopback, listener.port);
+    final ended = Completer<void>();
+    tcp.listen((_) {}, onDone: ended.complete, onError: (_) {});
+    await ended.future.timeout(const Duration(seconds: 5));
+    tcp.destroy();
     await listener.close();
   });
 

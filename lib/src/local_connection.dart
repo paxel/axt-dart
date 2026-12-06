@@ -81,6 +81,7 @@ final class LocalConnection {
     List<int>? expectedKey,
     this._seed,
     this._times,
+    this._openBy,
   ) : _session = ConnectionSession(
         role: role,
         certificateSha256: certificateSha256,
@@ -105,40 +106,57 @@ final class LocalConnection {
     final context = SecurityContext(withTrustedRoots: false)
       ..minimumTlsProtocolVersion = TlsProtocolVersion.tls1_3
       ..setAlpnProtocols(const [alpnProtocol], false);
+    final chosen = times ?? ConnectionTimes.standard();
     Object? failure;
     for (final address in addresses) {
+      // The time to open runs from the start of the TCP connection, the TLS
+      // handshake included (section 4.6).
+      final openBy = DateTime.now().add(chosen.open);
       try {
-        // An IP address: no Server Name Indication is sent. The client takes
-        // the certificate as it comes; only its hash matters (section 4.3).
-        final socket = await SecureSocket.connect(
+        // dart:io sends the address as Server Name Indication; it cannot
+        // send none. The client takes the certificate as it comes; only its
+        // hash matters (section 4.3).
+        final tcp = await RawSocket.connect(
           address,
           port,
-          context: context,
-          supportedProtocols: const [alpnProtocol],
-          onBadCertificate: (_) => true,
-          timeout: (times ?? ConnectionTimes.standard()).open,
+          timeout: chosen.open,
         );
+        final RawSecureSocket socket;
+        try {
+          socket = await RawSecureSocket.secure(
+            tcp,
+            context: context,
+            onBadCertificate: (_) => true,
+          ).timeout(openBy.difference(DateTime.now()));
+        } on Object {
+          // Closing the TCP connection also ends a stalled handshake.
+          unawaited(tcp.close().then((_) {}, onError: (_) {}));
+          rethrow;
+        }
         final certificate = socket.peerCertificate;
         final connection = LocalConnection._(
-          socket,
+          _Tls(socket),
           ConnectionRole.client,
           certificate == null ? const [] : _sha256(certificate.der),
           expectedKey,
           seed,
-          times ?? ConnectionTimes.standard(),
+          chosen,
+          openBy,
         );
         connection._start();
         return connection;
       } on SocketException catch (e) {
         failure = e;
-      } on HandshakeException catch (e) {
+      } on TlsException catch (e) {
+        failure = e;
+      } on TimeoutException catch (e) {
         failure = e;
       }
     }
     throw SocketException('no address answered: $failure');
   }
 
-  final SecureSocket _socket;
+  final _Tls _socket;
 
   /// This end's role.
   final ConnectionRole role;
@@ -146,6 +164,7 @@ final class LocalConnection {
   final List<int> _certificateSha256;
   final List<int> _seed;
   final ConnectionTimes _times;
+  final DateTime _openBy;
   final ConnectionSession _session;
   final StreamController<LocalEvent> _events = StreamController();
   Timer? _openTimer, _pingTimer, _idleTimer;
@@ -163,7 +182,10 @@ final class LocalConnection {
       _end('$alpnProtocol was not selected');
       return;
     }
-    _openTimer = Timer(_times.open, () => _end('not open in time'));
+    _openTimer = Timer(
+      _openBy.difference(DateTime.now()),
+      () => _end('not open in time'),
+    );
     _idleTimer = Timer(_times.idle, () => _end('nothing received in time'));
     // The pieces are taken one after the other: the session verifies a
     // HELLO asynchronously, and the next piece waits for it.
@@ -175,20 +197,31 @@ final class LocalConnection {
         }
         _end('the other end closed the connection');
       }),
-      onError: (Object e) => _end('$e'),
+      onError: (e) => _end('$e'),
     );
     unawaited(_sendHello());
   }
 
   Future<void> _sendHello() async {
-    _write(await helloFrame(_seed, role, _certificateSha256));
+    try {
+      _write(await helloFrame(_seed, role, _certificateSha256));
+    } on Object catch (e) {
+      _end('the HELLO could not be sent: $e');
+    }
   }
 
   Future<void> _received(Uint8List bytes) async {
     if (_ended) return;
     _idleTimer?.cancel();
     _idleTimer = Timer(_times.idle, () => _end('nothing received in time'));
-    for (final step in await _session.receive(bytes)) {
+    final List<ConnectionStep> steps;
+    try {
+      steps = await _session.receive(bytes);
+    } on Object catch (e) {
+      _end('a frame could not be read: $e');
+      return;
+    }
+    for (final step in steps) {
       switch (step) {
         case Opened(:final key) when !_ended:
           _openTimer?.cancel();
@@ -234,8 +267,7 @@ final class LocalConnection {
     _openTimer?.cancel();
     _pingTimer?.cancel();
     _idleTimer?.cancel();
-    // close() sends the TLS alert close_notify before closing TCP.
-    unawaited(_socket.close().then((_) {}, onError: (_) {}));
+    _socket.close();
     _events
       ..add(LocalClosed(reason))
       ..close();
@@ -261,22 +293,37 @@ final class LocalListener {
       ..useCertificateChainBytes(certificate.certificatePem)
       ..usePrivateKeyBytes(certificate.privateKeyPem)
       ..setAlpnProtocols(const [alpnProtocol], true);
-    final server = await SecureServerSocket.bind(
-      address,
-      port,
-      context,
-      supportedProtocols: const [alpnProtocol],
-    );
+    final chosen = times ?? ConnectionTimes.standard();
+    // A plain TCP server, so that the time to open runs from the TCP
+    // connection, the TLS handshake included (section 4.6).
+    final server = await RawServerSocket.bind(address, port);
     final listener = LocalListener._(server, certificate);
     server.listen(
-      (socket) {
+      (tcp) async {
+        final openBy = DateTime.now().add(chosen.open);
+        final RawSecureSocket socket;
+        try {
+          socket = await RawSecureSocket.secureServer(
+            tcp,
+            context,
+          ).timeout(chosen.open);
+        } on Object {
+          // Closing the TCP connection also ends a stalled handshake.
+          unawaited(tcp.close().then((_) {}, onError: (_) {}));
+          return;
+        }
+        if (listener._connections.isClosed) {
+          unawaited(socket.close().then((_) {}, onError: (_) {}));
+          return;
+        }
         final connection = LocalConnection._(
-          socket,
+          _Tls(socket),
           ConnectionRole.server,
           certificate.sha256,
           null,
           seed,
-          times ?? ConnectionTimes.standard(),
+          chosen,
+          openBy,
         );
         connection._start();
         listener._connections.add(connection);
@@ -287,7 +334,7 @@ final class LocalListener {
     return listener;
   }
 
-  final SecureServerSocket _server;
+  final RawServerSocket _server;
 
   /// The certificate of this time of listening; its key is never stored.
   final ServerCertificate certificate;
@@ -305,3 +352,86 @@ final class LocalListener {
 }
 
 List<int> _sha256(List<int> der) => crypto.sha256.convert(der).bytes;
+
+/// A TLS connection as a stream of bytes, over a [RawSecureSocket], which
+/// unlike a [SecureSocket] can be closed while its handshake stalls.
+final class _Tls {
+  _Tls(this._raw);
+
+  final RawSecureSocket _raw;
+  final List<Uint8List> _pending = [];
+  int _offset = 0;
+  bool _closing = false;
+  bool _closed = false;
+
+  String? get selectedProtocol => _raw.selectedProtocol;
+
+  void listen(
+    void Function(Uint8List bytes) onData, {
+    required void Function() onDone,
+    required void Function(Object error) onError,
+  }) {
+    var done = false;
+    void finish() {
+      if (done) return;
+      done = true;
+      onDone();
+    }
+
+    _raw.listen(
+      (event) {
+        if (event == RawSocketEvent.read) {
+          final bytes = _raw.read();
+          if (bytes != null) onData(bytes);
+        } else if (event == RawSocketEvent.write) {
+          _flush();
+        } else if (event == RawSocketEvent.readClosed ||
+            event == RawSocketEvent.closed) {
+          finish();
+        }
+      },
+      onError: (Object e) {
+        done = true;
+        onError(e);
+      },
+      onDone: finish,
+      cancelOnError: true,
+    );
+  }
+
+  void add(List<int> bytes) {
+    if (_closing) return;
+    _pending.add(Uint8List.fromList(bytes));
+    _flush();
+  }
+
+  void _flush() {
+    try {
+      while (_pending.isNotEmpty) {
+        final head = _pending.first;
+        _offset += _raw.write(head, _offset);
+        if (_offset < head.length) {
+          _raw.writeEventsEnabled = true;
+          return;
+        }
+        _pending.removeAt(0);
+        _offset = 0;
+      }
+    } on Object {
+      _pending.clear();
+    }
+    if (_closing) _shut();
+  }
+
+  /// Closes after the bytes already added are written.
+  void close() {
+    _closing = true;
+    if (_pending.isEmpty) _shut();
+  }
+
+  void _shut() {
+    if (_closed) return;
+    _closed = true;
+    unawaited(_raw.close().then((_) {}, onError: (_) {}));
+  }
+}
