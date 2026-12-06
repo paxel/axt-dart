@@ -124,6 +124,8 @@ typedef RecordHandlers = ({
 final class AxtListener {
   AxtListener._(this._local, this._advertising, this.connections, this.code);
 
+  AxtNode? _node;
+
   final LocalListener _local;
   final Advertising? _advertising;
 
@@ -140,6 +142,7 @@ final class AxtListener {
 
   /// Stops listening and advertising; open connections stay.
   Future<void> close() async {
+    _node?._listeners.remove(this);
     await _advertising?.stop();
     await _local.close();
   }
@@ -156,6 +159,7 @@ final class AxtConnection {
   }) : _joinCode = joinCode,
        _joinTo = joinTo,
        _joinWaits = joinCode != null || joinTo != null {
+    _node._connections.add(this);
     _local.events.listen(
       (event) => _queue = _queue.then((_) => _on(event)),
       onDone: () => _queue = _queue.then((_) => _end('the connection ended')),
@@ -350,7 +354,7 @@ final class AxtConnection {
       return (own, received);
     });
     if (own.removed) {
-      _removed();
+      node._endForRemoval();
       return;
     }
     received?.replies.forEach(_local.send);
@@ -706,6 +710,7 @@ final class AxtConnection {
   Future<void> _end(String reason) async {
     if (_ended) return;
     _ended = true;
+    _node._connections.remove(this);
     _live?.closeConnection();
     _held.clear();
     _events

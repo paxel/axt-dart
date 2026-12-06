@@ -328,6 +328,22 @@ final class AxtNode {
   final RecordPolicy _policy;
   final DateTime Function() _clock;
 
+  /// The open connections and listeners, which end when the app's own key
+  /// is removed from its set.
+  final Set<AxtConnection> _connections = {};
+  final Set<AxtListener> _listeners = {};
+
+  /// The app's own key was removed from its set: every connection and
+  /// listener ends, since the app signs nothing more.
+  void _endForRemoval() {
+    for (final connection in List.of(_connections)) {
+      connection._removed();
+    }
+    for (final listener in List.of(_listeners)) {
+      unawaited(listener.close());
+    }
+  }
+
   /// The last transaction in line; the library's transactions run one
   /// after the other, also for several connections at once.
   Future<void> _lastTransaction = Future.value();
@@ -459,7 +475,7 @@ final class AxtNode {
         bound == InternetAddress.anyIPv4 || bound == InternetAddress.anyIPv6
         ? await _localAddresses()
         : [bound];
-    return AxtListener._(
+    final listener = AxtListener._(
       local,
       advertising,
       local.connections.map(
@@ -474,6 +490,9 @@ final class AxtNode {
         join: join,
       ),
     );
+    listener._node = this;
+    _listeners.add(listener);
+    return listener;
   }
 
   /// The IPv4 addresses of the device on its networks, for its code.
@@ -614,7 +633,24 @@ final class AxtNode {
     required Future<void> Function(RecordChange change) onRecord,
     required Future<Map<String, Object?>?> Function(String sender, String id)
     currentValue,
-  }) => _transaction(() async {
+  }) async {
+    final result = await _applyFile(
+      preview,
+      onRecord,
+      currentValue,
+      acceptSender,
+    );
+    if (result.removedFromSet) _endForRemoval();
+    return result;
+  }
+
+  Future<FileResult> _applyFile(
+    FilePreview preview,
+    Future<void> Function(RecordChange change) onRecord,
+    Future<Map<String, Object?>?> Function(String sender, String id)
+    currentValue,
+    bool acceptSender,
+  ) => _transaction(() async {
     final file = preview.file;
     final wasRemoved = await isRemoved();
     final own = await _takeOwnChanges(file.chain);
