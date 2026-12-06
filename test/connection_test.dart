@@ -325,6 +325,31 @@ void main() {
     await listener2.close();
   });
 
+  test('a record sent again with a new value is updated', () async {
+    final sender = await app(a, 'Sender');
+    final receiver = await app(b, 'Receiver');
+    final (near, nearEvents, far, farEvents, listener) = await pair(
+      sender,
+      receiver,
+    );
+    await next<ManifestReceived>(nearEvents);
+    final offerId = await near.offer([(type: memo, count: 1)]);
+    await next<OfferWaiting>(farEvents);
+    await far.answerOffer(offerId, {'org.example.Memo'});
+    await next<OfferAnswered>(nearEvents);
+    final id = newRecordId();
+    for (final text in ['one', 'two']) {
+      await near.send([
+        OutgoingRecord(id, memo, {'text': text, 'note': ''}),
+      ]);
+      await next<RecordsAcknowledged>(nearEvents);
+    }
+    expect(receiver.changes, hasLength(2));
+    expect(receiver.data[id], {'text': 'two', 'note': ''});
+    await near.close();
+    await listener.close();
+  });
+
   test('a record of a type without an accepted offer is not sent', () async {
     final sender = await app(a, 'Sender');
     final receiver = await app(b, 'Receiver');
@@ -1081,7 +1106,9 @@ void removalTests() {
     final member = await app(a, 'Notes');
     final (raw, rawEvents, connection, listen) = await rawToJoin(member, c);
     final ended = eventsUntilEnd(connection);
-    raw.send(await deviceJoin(c, a, proof: Uint8List(64)));
+    raw
+      ..send(Uint8List(5))
+      ..send(await deviceJoin(c, a, proof: Uint8List(64)));
     Envelope? error;
     while (error == null && await rawEvents.moveNext()) {
       if (rawEvents.current case LocalMessage(:final message)) {
@@ -1115,6 +1142,77 @@ void removalTests() {
     await chain();
     raw.send(joinMessage);
     await chain();
+    await raw.close();
+    await listen.close();
+  });
+
+  test('bytes that are no message, and a MANIFEST that is not valid, are '
+      'passed over', () async {
+    final receiver = await app(b, 'Notes');
+    final (raw, connection, listen) = await rawTo(receiver, c);
+    final rawEvents = StreamIterator(raw.events);
+    await rawEvents.moveNext();
+    final events = StreamIterator(connection.events);
+    raw
+      ..send(Uint8List(5))
+      ..send(await signedMessage(c, Kind.manifest, Uint8List(3)))
+      ..send(await manifestOf(c));
+    var named = false;
+    while (!named && await events.moveNext()) {
+      if (events.current case ManifestReceived(:final appName?)) {
+        expect(appName, 'Notes');
+        named = true;
+      }
+    }
+    expect(named, isTrue);
+    await raw.close();
+    await listen.close();
+  });
+
+  test('a joining device takes no chain that does not add it', () async {
+    final device = await app(b, 'Notes');
+    final member = await LocalListener.bind(address: loopback, seed: a.seed);
+    final accepted = member.connections.first;
+    final near = await device.node.connectToCode(
+      QrPayload(
+        signingKey: a.public,
+        local: QrLocal([loopback.rawAddress], member.port),
+        join: true,
+      ),
+      handlers: device.handlers,
+      join: true,
+    );
+    final ended = eventsUntilEnd(near);
+    final far = await accepted;
+    final farEvents = StreamIterator(far.events);
+    await farEvents.moveNext();
+    far
+      ..send(Uint8List(5))
+      ..send(await deviceAdd(a, c))
+      ..send(await manifestOf(a));
+    expect(await ended, contains(isA<JoinRejected>()));
+    expect(await device.node.isRemoved(), isFalse);
+    await far.close();
+    await member.close();
+  });
+
+  test('between devices of a set, a message that is no message is passed '
+      'over, and a CHANGE signed by another key ends the connection', () async {
+    final member = await app(a, 'Notes');
+    final device = await app(b, 'Notes');
+    await join(member, device);
+    final (raw, connection, listen) = await rawTo(member, b);
+    final rawEvents = StreamIterator(raw.events);
+    await rawEvents.moveNext();
+    final ended = eventsUntilEnd(connection);
+    raw
+      ..send(Uint8List(5))
+      ..send(await manifestOf(b))
+      ..send(await signedMessage(c, Kind.change, Uint8List(0)));
+    expect(
+      ((await ended).last as ConnectionEnded).reason,
+      contains('not the connection key'),
+    );
     await raw.close();
     await listen.close();
   });

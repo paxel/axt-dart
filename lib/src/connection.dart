@@ -650,12 +650,10 @@ final class AxtConnection {
       // Nothing but a MANIFEST before the sibling's valid one (sync.md,
       // 7.1).
       if (!_siblingOpen) return;
-      if (!own) {
-        if (kind == Kind.change || kind == Kind.resync) {
-          await _close('a message of the set signed by another key');
-        }
-        return;
-      }
+      // A message of another kind with another sender than the connection
+      // key never gets here: the connection closes on it
+      // (`spec/transports.md`, section 4.5).
+      if (!own) return;
       // The library does not take records of other apps through the set
       // yet: a FORWARD is not processed, so it is not acknowledged.
       if (kind == Kind.forward) return;
