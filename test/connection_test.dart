@@ -1217,4 +1217,45 @@ void removalTests() {
     await raw.close();
     await listen.close();
   });
+
+  test('a sender whose own set removes the key of the connection is closed, '
+      'then and later', () async {
+    final fourth = await TestKey.named('removal fourth');
+    final receiver = await app(b, 'Notes');
+    Future<(LocalConnection, AxtConnection, AxtListener)> opened() async {
+      final (raw, connection, listen) = await rawTo(receiver, c);
+      final rawEvents = StreamIterator(raw.events);
+      await rawEvents.moveNext();
+      return (raw, connection, listen);
+    }
+
+    final (raw, connection, listen) = await opened();
+    final events = StreamIterator(connection.events);
+    raw.send(await manifestOf(c));
+    while (await events.moveNext()) {
+      if (events.current is PeerConnected) break;
+    }
+    await connection.acceptPeer();
+    while (await events.moveNext()) {
+      if (events.current is ManifestReceived) break;
+    }
+    raw
+      ..send(await deviceAdd(c, fourth))
+      ..send(await deviceRemove(fourth, c))
+      ..send(await manifestOf(c));
+    var reason = '';
+    while (await events.moveNext()) {
+      if (events.current case ConnectionEnded(reason: final r)) reason = r;
+    }
+    expect(reason, contains('removed key'));
+    await raw.close();
+    await listen.close();
+
+    final (again, later, listenAgain) = await opened();
+    again.send(await manifestOf(c));
+    final ended = await eventsUntilEnd(later);
+    expect((ended.last as ConnectionEnded).reason, contains('removed key'));
+    await again.close();
+    await listenAgain.close();
+  });
 }
