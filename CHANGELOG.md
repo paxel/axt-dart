@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - `QrPayload` builds the text of an AXT QR code and parses and checks a scanned one, and the library passes the conformance category `qr` ([axtdrt-1030](https://github.com/paxel/axt-dart/issues/39)).
+- The library passes the conformance category `sync`: the devices of one set stamp, merge and exchange the states of records ([axtdrt-1031](https://github.com/paxel/axt-dart/issues/40)).
 - The library runs a connection on the local network over TLS 1.3 with its own certificate, `HELLO`, `PING` and the timeouts, and passes the conformance category `local` ([axtdrt-1032](https://github.com/paxel/axt-dart/issues/41)).
 - `AxtNode.listen`, `connect` and `connectToCode` open a live connection with another app on the local network: records go through `onRecord` and `currentValue` inside the store's transaction and are acknowledged after it, and `AxtConnection` reports the other app, its offers, answers, acknowledgements and errors as events and answers them by methods ([axtdrt-1033](https://github.com/paxel/axt-dart/issues/42)).
 - `AxtDiscovery` advertises the app and finds others on the local network with DNS-SD over Multicast DNS; its default `MdnsDiscovery` runs on `dart:io`, and an app can plug in its platform's own ([axtdrt-1034](https://github.com/paxel/axt-dart/issues/43)).

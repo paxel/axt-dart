@@ -27,6 +27,7 @@ import 'qr.dart';
 import 'sealing.dart' as sealing;
 import 'shares.dart';
 import 'signing.dart';
+import 'sync_adapter.dart' as sync;
 
 /// The categories of `spec/conformance.md`, section 2.1, that the adapter
 /// answers. A category is listed only once all of its vectors pass.
@@ -43,6 +44,7 @@ const List<String> implementedCategories = [
   'shares',
   'qr',
   'local',
+  'sync',
 ];
 
 /// Categories under construction that a local run asks for too, with
@@ -156,6 +158,16 @@ final Map<String, _Operation> _operations = {
   'shared_value': _sharedValue,
   'owner': _owner,
   'proposer': _proposer,
+  'next_stamp': (input) async => sync.nextStampOp(input),
+  'change': (input) async => sync.changeOp(input, _bytes),
+  'merge': (input) async => sync.mergeOp(input),
+  'deleted': (input) async => sync.deletedOp(input),
+  'begin_stamping': (input) async => sync.beginStampingOp(input),
+  'stale': (input) async => sync.staleOp(input),
+  'pass_version': (input) async => sync.passVersionOp(input),
+  'withdrawal_stamp': (input) async => sync.withdrawalStampOp(input),
+  'shown': (input) async => sync.shownOp(input, _bytes),
+  'siblings': (input) async => sync.siblingsOp(input, _bytes),
 };
 
 /// The zone rules of the vectors: the IANA time zone database 2026e.

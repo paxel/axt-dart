@@ -24,8 +24,8 @@ against the library's own adapter.
 
 It implements the categories every library must implement (`encoding`, `types`, `time`,
 `records`, `manifest`, `keys`, `protocol`, `shares`, `bricks`), the transports `file` and
-`local`, and `qr`: the library builds and checks the text of a QR code; the app draws it and runs
-the camera.
+`local`, `sync`, and `qr`: the library builds and checks the text of a QR code; the app draws it
+and runs the camera.
 
 ## Typed classes
 
