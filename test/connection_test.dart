@@ -952,4 +952,107 @@ void removalTests() {
     expect(result.removedFromSet, isTrue);
     expect(await device.node.isRemoved(), isTrue);
   });
+
+  /// A raw connection of [key] to a listener of [to], and the node's side
+  /// of it.
+  Future<(LocalConnection, AxtConnection, AxtListener)> rawTo(
+    App to,
+    TestKey key,
+  ) async {
+    final listen = await to.node.listen(
+      handlers: to.handlers,
+      address: loopback,
+    );
+    final incoming = listen.connections.first;
+    final raw = await LocalConnection.connect(
+      addresses: [loopback],
+      port: listen.port,
+      seed: key.seed,
+    );
+    return (raw, await incoming, listen);
+  }
+
+  test('an ERROR of the other app is reported', () async {
+    final receiver = await app(b, 'Notes');
+    final (raw, connection, listen) = await rawTo(receiver, c);
+    final rawEvents = StreamIterator(raw.events);
+    await rawEvents.moveNext();
+    final events = StreamIterator(connection.events);
+    raw.send(await manifestOf(c));
+    while (await events.moveNext()) {
+      if (events.current is PeerConnected) break;
+    }
+    await connection.acceptPeer();
+    raw.send(
+      await signedMessage(
+        c,
+        Kind.error,
+        AvroCodec(writer: axtSchema('axt.Error')).encodeSingleObject({
+          'to': b.public,
+          'code': ErrorCode.invalidMessage.code,
+          'message_hash': Uint8List(32),
+          'record': null,
+          'fingerprint': null,
+          'field': null,
+          'detail': '',
+        }),
+      ),
+    );
+    while (await events.moveNext()) {
+      if (events.current case ErrorReceived(:final code)) {
+        expect(code, ErrorCode.invalidMessage.code);
+        break;
+      }
+    }
+    await raw.close();
+    await listen.close();
+  });
+
+  test('a connection to a device removed meanwhile ends at once', () async {
+    final device = await app(b, 'Notes');
+    final listen = await device.node.listen(
+      handlers: device.handlers,
+      address: loopback,
+    );
+    final incoming = listen.connections.first;
+    device.store.data['removed'] = utf8.encode('true');
+    final raw = await LocalConnection.connect(
+      addresses: [loopback],
+      port: listen.port,
+      seed: c.seed,
+    );
+    final events = await eventsUntilEnd(await incoming);
+    expect(events.last, isA<ConnectionEnded>());
+    await raw.close();
+    await listen.close();
+  });
+
+  test('a removed device of the set is closed at once', () async {
+    final member = await app(a, 'Notes');
+    final device = await app(b, 'Notes');
+    await join(member, device);
+    final chain = jsonDecode(utf8.decode(member.store.data['chain']!)) as List;
+    member.store.data['chain'] = utf8.encode(
+      jsonEncode([
+        ...chain,
+        {r'$bytes': toHex(await removalOf(b))},
+      ]),
+    );
+    final (raw, connection, listen) = await rawTo(member, b);
+    final events = await eventsUntilEnd(connection);
+    expect((events.last as ConnectionEnded).reason, contains('removed key'));
+    await raw.close();
+    await listen.close();
+  });
+
+  test('a connection without a MANIFEST in time is closed', () async {
+    final receiver = await app(b, 'Notes');
+    final (raw, connection, listen) = await rawTo(receiver, c);
+    final events = await connection.events.toList().timeout(
+      const Duration(seconds: 45),
+    );
+    expect((events.last as ConnectionEnded).reason, contains('no manifest'));
+    await raw.close();
+    await listen.close();
+  }, timeout: const Timeout(Duration(seconds: 60)));
 }
