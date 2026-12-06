@@ -670,4 +670,86 @@ void main() {
     expect((await sent(other, file, id)).value, value);
     await expectLater(node.change(id, value), throwsStateError);
   });
+
+  /// [other] sends [records] to [app] in a live connection, after an offer
+  /// of memos that [app] takes; ends when [app] acknowledged them.
+  Future<void> sendLive(
+    App other,
+    App app,
+    List<OutgoingRecord> records,
+  ) async {
+    final listener = await app.node.listen(
+      handlers: app.handlers,
+      address: loopback,
+    );
+    final accepted = listener.connections.first;
+    final near = await other.node.connect(
+      addresses: [loopback],
+      port: listener.port,
+      handlers: other.handlers,
+      expectedKey: app.node.publicKey,
+    );
+    final far = await accepted;
+    final nearEvents = StreamIterator(near.events);
+    final farEvents = StreamIterator(far.events);
+    Future<T> next<T>(StreamIterator<ConnectionEvent> events) async {
+      while (await events.moveNext().timeout(_wait)) {
+        final event = events.current;
+        if (event is PeerConnected && event.firstContact) {
+          await (identical(events, nearEvents) ? near : far).acceptPeer();
+        }
+        if (event is T) return event as T;
+      }
+      throw StateError('no $T');
+    }
+
+    await next<ManifestReceived>(nearEvents);
+    await next<PeerConnected>(farEvents);
+    final offerId = await near.offer([(type: memo, count: records.length)]);
+    await next<OfferWaiting>(farEvents);
+    await far.answerOffer(offerId, {'org.example.Memo'});
+    await next<OfferAnswered>(nearEvents);
+    await near.send(records);
+    await next<RecordsAcknowledged>(nearEvents);
+    await near.close();
+    while (await farEvents.moveNext().timeout(_wait)) {}
+    await listener.close();
+  }
+
+  test('a record another app sends to one device reaches the other device '
+      'of the set under its sender, also after a reopen', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    final other = await open(c, 'Other');
+    await join(first, second);
+    final id = newRecordId();
+    await sendLive(other, first, [
+      OutgoingRecord(id, memo, {'text': 'from c', 'note': ''}),
+    ]);
+    expect(first.data[id], {'text': 'from c', 'note': ''});
+
+    final a2 = await reopen(a, first);
+    final (near, _, _, ended) = await connect(a2, second);
+    await until(() => second.data.containsKey(id));
+    final change = second.changes.single;
+    expect(change.sender, c.hex);
+    expect(change.id, id);
+    expect(change.outcome, Outcome.applied);
+    expect(change.value, {'text': 'from c', 'note': ''});
+    await near.close();
+    await ended;
+
+    // The record is one the second device has when the other app sends it
+    // there itself.
+    final file = await other.node.writeFile([
+      OutgoingRecord(id, memo, {'text': 'from c', 'note': ''}),
+    ], receiver: b.public);
+    final result = await second.node.apply(
+      await second.node.inspect(file),
+      acceptSender: false,
+      onRecord: second.handlers.onRecord,
+      currentValue: second.handlers.currentValue,
+    );
+    expect(result.records.single.result, 'DUPLICATE');
+  });
 }

@@ -25,7 +25,7 @@ import 'live_session.dart';
 import 'local_connection.dart';
 import 'manifest.dart';
 import 'qr.dart';
-import 'record_decoder.dart' show parseTypeSchema;
+import 'record_decoder.dart' show decodeRecord, parseTypeSchema;
 import 'records.dart';
 import 'relation_index.dart';
 import 'siblings.dart' show OnDelete, SetDevice, SetRecord, uuidKey;

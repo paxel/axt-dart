@@ -122,6 +122,90 @@ extension _SetSync on AxtNode {
     return did.sent;
   });
 
+  /// The message of another app inside a `FORWARD` that the set device
+  /// processed, as if the app had received it from that app, with nothing
+  /// to it (`spec/sync.md`, sections 19.1 and 19.2): a chain message goes
+  /// to the known senders, a record message is kept as the app keeps a
+  /// received one and handed to [onRecord]; a key it makes known is a known
+  /// sender without the user. Runs in the caller's transaction.
+  Future<void> _takeForwarded(
+    Uint8List forward,
+    Future<void> Function(RecordChange change) onRecord,
+    Future<Map<String, Object?>?> Function(String sender, String id)
+    currentValue,
+  ) async {
+    final outer = decodeMessage(forward);
+    final body = decodeBody(Kind.forward, outer.body)! as Map<String, Object?>;
+    final inner = body['message']! as Uint8List;
+    final text = body['schema'] as String?;
+    final envelope = decodeMessage(inner);
+    final signer = _hex(envelope.sender);
+    final receiver = await _receiver();
+    if (receiver.stateOf(signer) == KeyState.unknown) {
+      receiver.senders.add(KnownSender(signer, current: {signer}));
+    }
+    final kind = envelope.kind;
+    if (kind == Kind.deviceAdd || kind == Kind.deviceRemove) {
+      await receiver.receiveChain([inner]);
+    }
+    await _saveSenders(receiver);
+    final ref = envelope.record;
+    final recordKind = switch (kind) {
+      Kind.data => RecordKind.data,
+      Kind.delete => RecordKind.delete,
+      Kind.withdraw => RecordKind.withdraw,
+      _ => null,
+    };
+    if (recordKind == null || ref == null) return;
+    final sender = receiver.currentSenderOf(signer)?.name;
+    if (sender == null) return;
+    final id = recordKey(ref.id);
+    final held = await _heldRecord(sender, id);
+    Schema? writer;
+    String? type;
+    Map<String, Object?>? value;
+    if (text != null) {
+      writer = parseTypeSchema(text);
+      type = sync.recordName(writer);
+      if (held == null || ref.version > held.version) {
+        final reader = _readers[type];
+        value =
+            decodeRecord(
+                  writer,
+                  reader == null ? null : parseTypeSchema(reader),
+                  envelope.body,
+                )!
+                as Map<String, Object?>;
+      }
+    }
+    final Applied applied;
+    try {
+      applied = applyRecordMessage(
+        held: held,
+        current: held?.state == HeldState.there
+            ? await currentValue(sender, ref.id)
+            : null,
+        kind: recordKind,
+        version: ref.version,
+        policy: _policy,
+        type: type,
+        value: value,
+      );
+    } on AxtException {
+      return;
+    }
+    final reader = type == null ? null : _readers[type];
+    await _keepRecord(
+      sender,
+      id,
+      ref.id,
+      applied,
+      held?.state,
+      reader == null ? writer : parseTypeSchema(reader),
+      onRecord,
+    );
+  }
+
   /// The key in the `to` of the body of [message], as hexadecimal text.
   static String _addresseeOf(Uint8List message) {
     final envelope = decodeMessage(message);

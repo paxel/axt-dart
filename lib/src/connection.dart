@@ -675,9 +675,6 @@ final class AxtConnection {
       // key never gets here: the connection closes on it
       // (`spec/transports.md`, section 4.5).
       if (!own) return;
-      // The library does not take records of other apps through the set
-      // yet: a FORWARD is not processed, so it is not acknowledged.
-      if (kind == Kind.forward) return;
     }
     if (begins) _siblingOpen = true;
     final sent = await node._transaction(
@@ -686,8 +683,15 @@ final class AxtConnection {
           for (final MapEntry(:key, :value) in device.records.entries)
             key: value.state,
         };
-        final (_, out) = await device.receive(message, peer);
+        final (outcome, out) = await device.receive(message, peer);
         final sent = [...out];
+        if (kind == Kind.forward && outcome == 'APPLIED') {
+          await node._takeForwarded(
+            message,
+            _handlers.onRecord,
+            _handlers.currentValue,
+          );
+        }
         if (begins && !added.contains(peer)) {
           sent.addAll(await device.reconnect(peer));
         }
