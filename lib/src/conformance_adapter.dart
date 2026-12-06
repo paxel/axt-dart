@@ -22,6 +22,7 @@ import 'manifest.dart';
 import 'proposals.dart';
 import 'records.dart';
 import 'relation_index.dart';
+import 'qr.dart';
 import 'sealing.dart' as sealing;
 import 'shares.dart';
 import 'signing.dart';
@@ -39,6 +40,7 @@ const List<String> implementedCategories = [
   'file',
   'protocol',
   'shares',
+  'qr',
 ];
 
 /// Categories under construction that a local run asks for too, with
@@ -138,6 +140,8 @@ final Map<String, _Operation> _operations = {
   'contact_key': _contactKey,
   'resend_after_removal': _resendAfterRemoval,
   'session': _session,
+  'parse_qr': _parseQr,
+  'qr_text': _qrText,
   'receive': _apply,
   'take_version': _takeVersion,
   'owed': _owed,
@@ -1501,3 +1505,29 @@ Future<Map<String, Object?>> _proposer(Map<String, Object?> input) async {
   }
   return {'steps': out};
 }
+
+Future<Map<String, Object?>> _parseQr(Map<String, Object?> input) async {
+  final p = await QrPayload.parse(input['text']! as String);
+  final encryptionKey = p.encryptionKey;
+  final local = p.local;
+  final relay = p.relay;
+  return _accept({
+    'payload': {
+      'signing_key': _hex(p.signingKey),
+      'encryption_key': encryptionKey == null ? null : _hex(encryptionKey),
+      'local': local == null
+          ? null
+          : {
+              'addresses': [for (final a in local.addresses) _hex(a)],
+              'port': local.port,
+            },
+      'relay': relay == null
+          ? null
+          : {'url': relay.url, 'mailbox': _hex(relay.mailbox)},
+      'join': p.join,
+    },
+  });
+}
+
+Future<Map<String, Object?>> _qrText(Map<String, Object?> input) async =>
+    _accept({'text': qrTextOf(_bytes(input['payload']))});

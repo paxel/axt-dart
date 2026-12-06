@@ -56,7 +56,9 @@ final RegExp _langtag = RegExp(
 /// to 35 characters.
 bool isLanguageTag(String tag) => tag.length <= 35 && _langtag.hasMatch(tag);
 
-bool _isHttpsUrl(Object? url, int max, {bool base = false}) {
+/// Whether [url] is an absolute https URL of up to [max] bytes; for [base],
+/// also a base URL: no user, query or fragment, and a path ending in `/`.
+bool isHttpsUrl(Object? url, int max, {bool base = false}) {
   if (url is! String || _bytes(url) > max) return false;
   if (url.runes.any((r) => r <= 0x20 || (r >= 0x7f && r <= 0x9f))) {
     return false;
@@ -137,7 +139,7 @@ Future<Map<String, Object?>> checkManifest(
     throw _invalid('app_name is not one line of 1 to 256 bytes');
   }
   final appUrl = manifest['app_url'];
-  if (appUrl != null && !_isHttpsUrl(appUrl, 2048)) {
+  if (appUrl != null && !isHttpsUrl(appUrl, 2048)) {
     throw _invalid('app_url is not an absolute https URL');
   }
   final formats = (manifest['formats']! as List<Object?>).cast<int>();
@@ -165,7 +167,7 @@ Future<Map<String, Object?>> checkManifest(
   if (key != null && await isSmallOrderEncryptionKey(key)) {
     throw _invalid('encryption_key is an X25519 key of small order');
   }
-  if (relay != null && !_isHttpsUrl(relay['url'], 256, base: true)) {
+  if (relay != null && !isHttpsUrl(relay['url'], 256, base: true)) {
     throw _invalid('relay.url is not an absolute https base URL');
   }
   return manifest;

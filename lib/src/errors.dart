@@ -26,7 +26,9 @@ enum ErrorCode {
   fileRejected('FILE_REJECTED'),
   offerInvalid('OFFER_INVALID'),
   notAccepted('NOT_ACCEPTED'),
-  proposalsNotTaken('PROPOSALS_NOT_TAKEN');
+  proposalsNotTaken('PROPOSALS_NOT_TAKEN'),
+  qrInvalid('QR_INVALID'),
+  qrVersionUnsupported('QR_VERSION_UNSUPPORTED');
 
   const ErrorCode(this.code);
 
