@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [0.3.0]
 
 ### Internal
+- The conformance suite is that of AXT v0.3.1, whose specification is still 0.2.0 ([axtdrt-1025](https://github.com/paxel/axt-dart/issues/34)).
 - avro ^0.3.0 → ^0.4.0, coverage 1.16.1 → 1.16.2 ([axtdrt-1024](https://github.com/paxel/axt-dart/issues/30)).
 - Workflow actions: paxel/gates v1.4.0 → v1.4.1, astral-sh/setup-uv v10.3.3 → v10.4.0, dart-lang/setup-dart v1.8.1 → v1.8.2, ossf/scorecard-action v2.5.0 → v2.6.0, github/codeql-action v4.39.3 → v4.39.5 ([axtdrt-1024](https://github.com/paxel/axt-dart/issues/30)).
 
