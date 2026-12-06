@@ -36,9 +36,10 @@ part 'own_set.dart';
 
 /// The key-value storage of bytes that the app implements for the library.
 ///
-/// The library runs every received file and every written file in one
-/// [transaction]; the app runs it on the same connection as its own data, so
-/// that both are written together or not at all.
+/// The library runs every received file, every written file and every
+/// message of a live connection in one [transaction], one at a time; the
+/// app runs it on the same connection as its own data, so that both are
+/// written together or not at all.
 abstract interface class AxtStore {
   /// The value of [key], or null.
   Future<Uint8List?> read(String key);
@@ -327,6 +328,26 @@ final class AxtNode {
   final RecordPolicy _policy;
   final DateTime Function() _clock;
 
+  /// The last transaction in line; the library's transactions run one
+  /// after the other, also for several connections at once.
+  Future<void> _lastTransaction = Future.value();
+
+  static final Object _inTransaction = Object();
+
+  /// Runs [body] in a transaction of the store, after the transactions
+  /// before it; within one, [body] joins it.
+  Future<T> _transaction<T>(Future<T> Function() body) {
+    if (Zone.current[_inTransaction] == true) return body();
+    final result = _lastTransaction.then(
+      (_) => runZoned(
+        () => _store.transaction(body),
+        zoneValues: {_inTransaction: true},
+      ),
+    );
+    _lastTransaction = result.then((_) {}, onError: (_) {});
+    return result;
+  }
+
   /// The short fingerprint of the app's own key, for its settings.
   String get shortFingerprintOfOwnKey => shortFingerprint(publicKey);
 
@@ -593,7 +614,7 @@ final class AxtNode {
     required Future<void> Function(RecordChange change) onRecord,
     required Future<Map<String, Object?>?> Function(String sender, String id)
     currentValue,
-  }) => _store.transaction(() async {
+  }) => _transaction(() async {
     final file = preview.file;
     final wasRemoved = await isRemoved();
     final own = await _takeOwnChanges(file.chain);
@@ -1031,7 +1052,7 @@ final class AxtNode {
     List<OutgoingRecord> shared, {
     Uint8List? receiver,
     bool ownUser = false,
-  }) => _store.transaction(() async {
+  }) => _transaction(() async {
     final sharedIds = {
       for (final record in shared)
         if (record.value != null) record.id,

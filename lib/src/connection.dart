@@ -242,7 +242,7 @@ final class AxtConnection {
     _accepted = state == KeyState.current || _joinWaits;
     final manifest = _manifestBody = AvroCodec(
       writer: axtSchema('axt.Manifest'),
-    ).encodeSingleObject(await node._store.transaction(node._revisedManifest));
+    ).encodeSingleObject(await node._transaction(node._revisedManifest));
     _live = await LiveApp.open(
       seed: node._seed,
       manifestBody: manifest,
@@ -272,7 +272,7 @@ final class AxtConnection {
   /// chain where it is due, and its `MANIFEST`.
   Future<void> _sendStart({bool wholeChain = false}) async {
     final node = _node;
-    final chain = await node._store.transaction(
+    final chain = await node._transaction(
       () async =>
           wholeChain ? await node._ownChain() : await node._chainFor(_peer!),
     );
@@ -382,7 +382,7 @@ final class AxtConnection {
     final body = AvroCodec(
       writer: axtSchema('axt.DeviceAdd'),
     ).encodeSingleObject({'device': envelope.sender, 'proof': join['proof']});
-    await node._store.transaction(() async {
+    await node._transaction(() async {
       final add = await node._signLive(Kind.deviceAdd, null, body);
       await node._saveOwnChain([...await node._ownChain(), add]);
     });
@@ -436,7 +436,7 @@ final class AxtConnection {
       await _close('the join failed');
       return;
     }
-    await node._store.transaction(() => node._saveOwnChain(chain));
+    await node._transaction(() => node._saveOwnChain(chain));
     _events.add(const Joined());
     await _joined();
     await _process(message);
@@ -462,7 +462,7 @@ final class AxtConnection {
     final node = _node;
     if (await _ownChange(message)) return;
     final hadManifest = live.hasPeerManifest;
-    final received = await node._store.transaction(() async {
+    final received = await node._transaction(() async {
       final receiver = await node._receiver();
       live.receiver = receiver;
       _records.sender = receiver.currentSenderOf(_hex(_peer!))?.name ?? '';
@@ -509,9 +509,7 @@ final class AxtConnection {
       return false;
     }
     final node = _node;
-    final own = await node._store.transaction(
-      () => node._takeOwnChanges([message]),
-    );
+    final own = await node._transaction(() => node._takeOwnChanges([message]));
     if (own.removed) {
       _events.add(const RemovedFromSet());
       // A removed device sends nothing more, not even the acknowledgements.
@@ -528,7 +526,7 @@ final class AxtConnection {
   Future<void> acceptPeer() => _queue = _queue.then((_) async {
     if (_ended || _accepted || _peer == null) return;
     final node = _node;
-    await node._store.transaction(() async {
+    await node._transaction(() async {
       final receiver = await node._receiver();
       final key = _hex(_peer!);
       if (receiver.stateOf(key) == KeyState.unknown) {
@@ -616,7 +614,7 @@ final class AxtConnection {
         for (final record in records)
           if (record.value != null) record.id,
       };
-      final messages = await node._store.transaction(() async {
+      final messages = await node._transaction(() async {
         final messages = <Uint8List>[];
         for (final record in records) {
           final (kind, ref, body) = await node._outgoing(

@@ -19,10 +19,18 @@ final class App {
   final Map<String, Map<String, Object?>?> data = {};
   final List<RecordChange> changes = [];
   Object? failWith;
+  String? failFor;
 
   RecordHandlers get handlers => (
     onRecord: (change) async {
-      if (failWith case final error?) throw error;
+      if (failWith case final error?) {
+        if (failFor == null) throw error;
+        if (failFor == change.id) {
+          // Slow to fail, so that other messages arrive meanwhile.
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          throw error;
+        }
+      }
       changes.add(change);
       data[change.id] = change.value;
     },
@@ -212,6 +220,54 @@ void main() {
       await listener.close();
     },
   );
+
+  test('two connections at once keep their transactions apart', () async {
+    final receiver = await app(b, 'Receiver');
+    final first = await app(a, 'First');
+    final second = await app(await TestKey.named('connection c'), 'Second');
+    final (near1, events1, far1, farEvents1, listener1) = await pair(
+      first,
+      receiver,
+    );
+    final (near2, events2, far2, farEvents2, listener2) = await pair(
+      second,
+      receiver,
+    );
+    for (final (near, events, far, farEvents) in [
+      (near1, events1, far1, farEvents1),
+      (near2, events2, far2, farEvents2),
+    ]) {
+      await next<ManifestReceived>(events);
+      final offerId = await near.offer([(type: memo, count: 1)]);
+      await next<OfferWaiting>(farEvents);
+      await far.answerOffer(offerId, {'org.example.Memo'});
+      await next<OfferAnswered>(events);
+    }
+    final failing = newRecordId();
+    final kept = newRecordId();
+    receiver
+      ..failWith = StateError('the disk is full')
+      ..failFor = failing;
+    await Future.wait([
+      near1.send([
+        OutgoingRecord(failing, memo, {'text': 'one', 'note': ''}),
+      ]),
+      near2.send([
+        OutgoingRecord(kept, memo, {'text': 'two', 'note': ''}),
+      ]),
+    ]);
+    final acks = await next<RecordsAcknowledged>(events2);
+    expect(acks.records.single.id, kept);
+    await next<ConnectionEnded>(farEvents1);
+    expect(receiver.data.keys, [kept]);
+    expect(
+      receiver.store.data.keys.where((k) => k.startsWith('record/')),
+      hasLength(1),
+    );
+    await near2.close();
+    await listener1.close();
+    await listener2.close();
+  });
 
   test('a record of a type without an accepted offer is not sent', () async {
     final sender = await app(a, 'Sender');
