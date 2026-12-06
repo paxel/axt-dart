@@ -185,6 +185,10 @@ final class AxtConnection {
   /// Whether the other end is another device of the app's own set.
   bool _sibling = false;
 
+  /// Whether the exchange of the set with the sibling has begun, after its
+  /// valid `MANIFEST` (`spec/sync.md`, section 13.1).
+  bool _siblingOpen = false;
+
   /// Whether the app was told the other app's name.
   bool _nameShown = false;
 
@@ -479,6 +483,7 @@ final class AxtConnection {
     _joinWaits = false;
     _awaitManifest();
     _accepted = true;
+    _sibling = true;
     if (first) {
       await _sendStart(wholeChain: wholeChain);
     } else {
@@ -576,6 +581,7 @@ final class AxtConnection {
   }
 
   Future<void> _process(Uint8List message) async {
+    if (_sibling) return _processOfSibling(message);
     final live = _live!;
     final node = _node;
     final hadManifest = live.hasPeerManifest;
@@ -594,15 +600,7 @@ final class AxtConnection {
       _showName(live.peerAppName);
     }
     if (received.waiting case final waiting?) {
-      if (_sibling) {
-        // Between devices of one set records go by the set's exchange,
-        // which the library does not run in a connection yet.
-        for (final answer in await live.answerOffer(waiting.offerId, {})) {
-          _local.send(answer);
-        }
-      } else {
-        _events.add(OfferWaiting(waiting.offerId, waiting.types));
-      }
+      _events.add(OfferWaiting(waiting.offerId, waiting.types));
     }
     if (received.answer case final answer?) {
       _events.add(
@@ -619,6 +617,72 @@ final class AxtConnection {
       _local.send(ack);
     }
     if (received.close) await _close('the other app is a removed key');
+  }
+
+  /// A message of another device of the app's set (`spec/sync.md`,
+  /// sections 7 and 13.1): its own `MANIFEST` goes to the connection as
+  /// any app's, and begins the exchange of the set; every message goes to
+  /// the set device, in one transaction with what the app gets of it, and
+  /// the acknowledgements go after the commit (`spec/protocol.md`, section
+  /// 7.2).
+  Future<void> _processOfSibling(Uint8List message) async {
+    final Envelope envelope;
+    try {
+      envelope = decodeMessage(message);
+    } on AxtException {
+      return;
+    }
+    final node = _node;
+    final live = _live!;
+    final peer = _hex(_peer!);
+    final kind = envelope.kind;
+    final own = _hex(envelope.sender) == peer;
+    var begins = false;
+    if (kind == Kind.manifest) {
+      if (own) {
+        final had = live.hasPeerManifest;
+        final received = await live.receive(message);
+        received.replies.forEach(_local.send);
+        if (!had && live.hasPeerManifest) _showName(live.peerAppName);
+        begins = live.hasPeerManifest && !_siblingOpen;
+      }
+    } else {
+      // Nothing but a MANIFEST before the sibling's valid one (sync.md,
+      // 7.1).
+      if (!_siblingOpen) return;
+      if (!own) {
+        if (kind == Kind.change || kind == Kind.resync) {
+          await _close('a message of the set signed by another key');
+        }
+        return;
+      }
+      // The library does not take records of other apps through the set
+      // yet: a FORWARD is not processed, so it is not acknowledged.
+      if (kind == Kind.forward) return;
+    }
+    if (begins) _siblingOpen = true;
+    final sent = await node._transaction(
+      () => node._setStep((device, added) async {
+        final before = {
+          for (final MapEntry(:key, :value) in device.records.entries)
+            key: value.state,
+        };
+        final (_, out) = await device.receive(message, peer);
+        final sent = [...out];
+        if (begins && !added.contains(peer)) {
+          sent.addAll(await device.reconnect(peer));
+        }
+        await node._tellApp(device, before, _handlers.onRecord);
+        return sent;
+      }),
+    );
+    node._toSiblings(sent);
+    // The acknowledgement goes after the commit (protocol.md, section 7.2).
+    node._toSiblings(
+      await node._transaction(
+        () => node._setStep((device, _) => device.flushAcks()),
+      ),
+    );
   }
 
   /// The user accepted the key of a first contact
@@ -730,13 +794,15 @@ final class AxtConnection {
       final messages = await node._transaction(() async {
         final messages = <Uint8List>[];
         for (final record in records) {
-          final (kind, ref, body) = await node._outgoing(
+          final outgoing = await node._outgoing(
             record,
             to: to,
             sharedIds: sharedIds,
             ownUser: false,
             schemas: {},
           );
+          if (outgoing == null) continue;
+          final (kind, ref, body) = outgoing;
           messages.add(await node._signLive(kind, ref, body));
         }
         return messages;

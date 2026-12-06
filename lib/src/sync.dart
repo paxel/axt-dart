@@ -876,6 +876,95 @@ Map<String, Uint8List> recordParts(
       ...splitValue(schema, entry.key, entry.value),
 };
 
+/// The value of the record whose state is [state], read as [reader]: each
+/// field from the field state of its name, decoded with the schema that the
+/// field state names, which [writerOf] gives by its fingerprint, and
+/// resolved to the field of [reader]; a list merged per element composed
+/// from its parts (sync.md, sections 3.1 and 25.4). A field without a field
+/// state, or whose value does not resolve, has the default of [reader].
+Map<String, Object?> composeRecord(
+  SyncState state,
+  RecordSchema reader,
+  Schema? Function(Uint8List fingerprint) writerOf,
+) {
+  final out = <String, Object?>{};
+  for (final field in reader.fields) {
+    final name = field.name;
+    Object? value = field.defaultValue;
+    try {
+      if (elementMember(reader, name) == null) {
+        final f = state.fields[name];
+        final writer = f?.value == null ? null : writerOf(f!.schema);
+        final from = writer == null ? null : fieldNamed(writer, name);
+        if (from != null) {
+          value = AvroCodec(
+            writer: from.schema,
+            reader: field.schema,
+          ).decode(f!.value!);
+        }
+      } else {
+        value = _composedList(state, reader, name, writerOf);
+      }
+    } on Object {
+      value = field.defaultValue;
+    }
+    out[name] = value;
+  }
+  return out;
+}
+
+/// The value of the list merged per element [name] of [reader] in [state]
+/// (sync.md, section 25.4).
+List<Object?> _composedList(
+  SyncState state,
+  RecordSchema reader,
+  String name,
+  Schema? Function(Uint8List fingerprint) writerOf,
+) {
+  final items = (fieldNamed(reader, name)!.schema as ArraySchema).items;
+  final elements = <String, FieldState>{};
+  for (final MapEntry(:key, :value) in state.fields.entries) {
+    final v = value.value;
+    if (fieldOf(key) == name &&
+        isElementPart(key) &&
+        v != null &&
+        v.isNotEmpty &&
+        v[0] == 2) {
+      elements[keyOf(key)!] = value;
+    }
+  }
+  final order = state.fields[name]?.value;
+  final keys = <String>[
+    for (final key in order == null ? const <String>[] : orderOf(order))
+      if (elements.containsKey(key)) key,
+  ];
+  final placed = <String>{};
+  final ordered = [
+    for (final key in keys)
+      if (placed.add(key)) key,
+    ...(elements.keys.where((k) => !placed.contains(k)).toList()
+      ..sort(_byCodePoints)),
+  ];
+  return [
+    for (final key in ordered.take(maxElements))
+      for (final f in [elements[key]!])
+        AvroCodec(
+          writer: (fieldNamed(writerOf(f.schema)!, name)!.schema as ArraySchema)
+              .items,
+          reader: items,
+        ).decode(Uint8List.sublistView(f.value!, 1)),
+  ];
+}
+
+int _byCodePoints(String a, String b) {
+  final x = a.runes.toList();
+  final y = b.runes.toList();
+  for (var i = 0; i < x.length && i < y.length; i++) {
+    if (x[i] != y[i]) return x[i] - y[i];
+  }
+  return x.length - y.length;
+}
+
 /// Whether the owner's element part of [key] in [field] is a copy: the
 /// extension as the record showed it, stamped by the owner's change within
 /// it, which a part within it has the stamp and the device of (sync.md,

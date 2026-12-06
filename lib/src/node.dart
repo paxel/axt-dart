@@ -28,11 +28,14 @@ import 'qr.dart';
 import 'record_decoder.dart' show parseTypeSchema;
 import 'records.dart';
 import 'relation_index.dart';
+import 'siblings.dart' show SetDevice, SetRecord, uuidKey;
 import 'signing.dart';
+import 'sync.dart' as sync;
 import 'type_description.dart';
 
 part 'connection.dart';
 part 'own_set.dart';
+part 'set_sync.dart';
 
 /// The key-value storage of bytes that the app implements for the library.
 ///
@@ -353,6 +356,11 @@ final class AxtNode {
   /// after the other, also for several connections at once.
   Future<void> _lastTransaction = Future.value();
 
+  /// The app's set device as the store holds it, while it is loaded; it is
+  /// dropped when a transaction fails, so that it is never ahead of the
+  /// store.
+  SetDevice? _setDevice;
+
   static final Object _inTransaction = Object();
 
   /// Runs [body] in a transaction of the store, after the transactions
@@ -365,9 +373,17 @@ final class AxtNode {
     final result = _lastTransaction.then((_) {
       final token = _Running();
       return runZoned(
-        () => _store.transaction(body),
-        zoneValues: {_inTransaction: token},
-      ).whenComplete(() => token.open = false);
+            () => _store.transaction(body),
+            zoneValues: {_inTransaction: token},
+          )
+          .whenComplete(() => token.open = false)
+          .then(
+            (value) => value,
+            onError: (Object e, StackTrace s) {
+              _setDevice = null;
+              Error.throwWithStackTrace(e, s);
+            },
+          );
     });
     _lastTransaction = result.then((_) {}, onError: (_) {});
     return result;
@@ -441,6 +457,105 @@ final class AxtNode {
   /// come back, the app opens the library with a new signing key and joins
   /// again.
   Future<bool> isRemoved() async => await _store.read('removed') != null;
+
+  /// Its user created the record [id], a UUID, of [type] with [value]: one
+  /// change of `spec/sync.md`, section 3.5, which stamps every field, and
+  /// which the library sends to the other devices of the app's set.
+  ///
+  /// [create], [change], [delete] and [undelete] each run in one
+  /// transaction of the store. Throws [StateError] for a record the app's
+  /// set holds already, and when no stamp is left (section 2.3); and
+  /// [AxtException] `DEVICE_REJECTED` once the app's own key is removed from
+  /// its set.
+  Future<void> create(
+    String id,
+    TypeDescription type,
+    Map<String, Object?> value,
+  ) => _userStep(id, (device, held) async {
+    if (held != null) throw StateError('the record $id exists');
+    device.keepDescription(type.datum);
+    final schema = type.schema;
+    return device.userChange(
+      id,
+      type.name,
+      sync.ChangeAction.create,
+      sync.recordParts(schema, sync.fieldBytes(schema, type.encode(value))),
+      crc64ToBytes(type.fingerprint),
+    );
+  });
+
+  /// Its user changed the record [id] to [value], in one step: the library
+  /// stamps only the fields whose value differs from the one it holds, with
+  /// one stamp (`spec/sync.md`, section 3.5); a value that changes no field
+  /// takes no stamp. The value is of the app's type of the record, one of
+  /// its readers or the type it was created with.
+  ///
+  /// Throws [StateError] for a record that is not there.
+  Future<void> change(String id, Map<String, Object?> value) =>
+      _userStep(id, (device, held) async {
+        if (held == null || held.state.deleted) {
+          throw StateError('the record $id is not there');
+        }
+        final type =
+            _typeNamed(device, held.type) ??
+            (throw StateError('the app has no type ${held.type}'));
+        final schema = type.schema;
+        final fields = held.state.fields;
+        final parts = <String, Uint8List>{};
+        for (final MapEntry(key: name, value: bytes)
+            in sync.fieldBytes(schema, type.encode(value)).entries) {
+          if (sync.elementMember(schema, name) == null) {
+            parts[name] = bytes;
+          } else {
+            parts.addAll(sync.listChange(schema, name, bytes, fields));
+          }
+        }
+        final changed = {
+          for (final MapEntry(:key, :value) in parts.entries)
+            if (!sync.sameBytes(fields[key]?.value, value)) key: value,
+        };
+        if (changed.isEmpty) return null;
+        return device.userChange(
+          id,
+          held.type,
+          sync.ChangeAction.set,
+          changed,
+          crc64ToBytes(type.fingerprint),
+        );
+      });
+
+  /// Its user deleted the record [id] (`spec/sync.md`, section 3.5).
+  ///
+  /// Throws [StateError] for a record that is not there.
+  Future<void> delete(String id) => _userStep(id, (device, held) async {
+    if (held == null || held.state.deleted) {
+      throw StateError('the record $id is not there');
+    }
+    return device.userChange(
+      id,
+      held.type,
+      sync.ChangeAction.delete,
+      const {},
+      Uint8List(8),
+    );
+  });
+
+  /// Its user took back the deletion of the record [id] (`spec/sync.md`,
+  /// section 3.5).
+  ///
+  /// Throws [StateError] for a record that is not deleted.
+  Future<void> undelete(String id) => _userStep(id, (device, held) async {
+    if (held == null || !held.state.deleted) {
+      throw StateError('the record $id is not deleted');
+    }
+    return device.userChange(
+      id,
+      held.type,
+      sync.ChangeAction.takeBack,
+      const {},
+      Uint8List(8),
+    );
+  });
 
   /// Listens on the local network on [address] (all IPv4 addresses when
   /// null) and [port] (0: one of the system's choice), with a certificate
@@ -962,14 +1077,24 @@ final class AxtNode {
     ];
   }
 
+  /// The next stamp of the app, from one counter with its set device
+  /// (`spec/sync.md`, section 2.2).
   Future<int> _stamp() async {
+    final device = await _heldSet();
     final stored = await _store.read('stamp');
-    final highest = stored == null ? 0 : _decode(stored)! as int;
+    final highest = max(
+      stored == null ? 0 : _decode(stored)! as int,
+      device?.highest ?? 0,
+    );
     final stamp = nextStamp(
       highest,
       nowMs: _clock().millisecondsSinceEpoch,
       random: _random.nextInt(32768),
     );
+    if (device != null) {
+      device.highest = stamp;
+      await _saveSet(device);
+    }
     await _store.write('stamp', _encode(stamp));
     return stamp;
   }
@@ -1024,7 +1149,11 @@ final class AxtNode {
   /// the app's own records, to [to] (a receiver's key in hex) or into an
   /// export; keeps its version and what was sent, and adds its type to
   /// [schemas].
-  Future<(Kind, RecordRef, Uint8List)> _outgoing(
+  ///
+  /// A record of the app's set goes as its state is on the set device, under
+  /// its state stamp (`spec/sync.md`, section 5.1); null for one that
+  /// section does not let go.
+  Future<(Kind, RecordRef, Uint8List)?> _outgoing(
     OutgoingRecord record, {
     required String? to,
     required Set<String> sharedIds,
@@ -1032,7 +1161,32 @@ final class AxtNode {
     required Map<int, TypeDescription> schemas,
   }) async {
     final id = recordKey(record.id);
-    final value = record.value;
+    var value = record.value;
+    var recordType = record.type;
+    int? setVersion;
+    final device = await _heldSet();
+    final held = device?.records[id];
+    if (held != null) {
+      recordType ??= _typeNamed(device!, held.type);
+      final type = recordType;
+      if (type == null || held.incomplete || device!.heldBack(held)) {
+        return null;
+      }
+      final message = sync.recordMessage(
+        held.state,
+        writerFields: {for (final f in type.schema.fields) f.name},
+        writerVersion: sync.axtVersionOf(type.schema),
+        versionOf: (fp) => switch (_SetSync._schemaOf(device, fp)) {
+          final schema? => sync.axtVersionOf(schema),
+          null => 0,
+        },
+      );
+      if (message == null) return null;
+      setVersion = message.version;
+      value = message.kind == sync.MessageKind.data
+          ? _valueOf(device, held, held.state)
+          : null;
+    }
     final Kind kind;
     final Uint8List body;
     Uint8List whole;
@@ -1041,7 +1195,7 @@ final class AxtNode {
       body = whole = Uint8List(0);
     } else {
       kind = Kind.data;
-      final type = record.type!;
+      final type = recordType!;
       schemas[type.fingerprint] = type;
       final codec = AvroCodec(writer: type.schema);
       // The version follows the record whole, whatever goes along.
@@ -1057,13 +1211,23 @@ final class AxtNode {
               ),
             );
     }
-    await _index(_hex(publicKey), id, value, record.type?.schema);
+    await _index(_hex(publicKey), id, value, recordType?.schema);
     final digest = _hex(crypto.sha256.convert(whole).bytes);
-    var version = await _versionOf(id, digest);
+    var version = setVersion ?? await _versionOf(id, digest);
+    if (setVersion != null) {
+      await _store.write(
+        'own/$id',
+        _encode({'version': setVersion, 'digest': digest}),
+      );
+    }
     final withdrawal = to == null
         ? null
         : await _store.read('withdrawal/$to/$id');
-    if (withdrawal != null && (_decode(withdrawal)! as int) >= version) {
+    // A record of the set shared again needs a new state stamp, which the
+    // set device does not take yet (shares.md, 6.2).
+    if (setVersion == null &&
+        withdrawal != null &&
+        (_decode(withdrawal)! as int) >= version) {
       // Shared again: a version above the withdrawal (shares.md, 6.2).
       version = await _stamp();
       await _store.write(
@@ -1115,13 +1279,15 @@ final class AxtNode {
     final ids = <String>{};
     for (final record in shared) {
       ids.add(recordKey(record.id));
-      final (kind, ref, body) = await _outgoing(
+      final outgoing = await _outgoing(
         record,
         to: to,
         sharedIds: sharedIds,
         ownUser: ownUser,
         schemas: schemas,
       );
+      if (outgoing == null) continue;
+      final (kind, ref, body) = outgoing;
       datums.add(await _sign(kind, ref, body));
     }
     if (to != null) {

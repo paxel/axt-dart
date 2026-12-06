@@ -1,0 +1,374 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:avro/avro.dart';
+import 'package:axt_protocol/axt_protocol.dart';
+import 'package:axt_protocol/src/envelope.dart' show Kind;
+import 'package:axt_protocol/src/siblings.dart' show SetDevice;
+import 'package:axt_protocol/src/sync.dart'
+    show FieldState, SyncState, composeRecord, orderValue;
+import 'package:test/test.dart';
+
+import 'connection_test.dart' show App, loopback;
+import 'key_fixtures.dart';
+import 'node_test.dart' show MemoryStore, manifest, memo;
+
+const Duration _wait = Duration(seconds: 20);
+
+void main() {
+  late TestKey a, b, c;
+  setUpAll(() async {
+    a = await TestKey.named('set sync a');
+    b = await TestKey.named('set sync b');
+    c = await TestKey.named('set sync other app');
+  });
+
+  Future<App> open(TestKey key, String name, [MemoryStore? store]) async {
+    final kept = store ?? MemoryStore();
+    return App(
+      await AxtNode.open(
+        store: kept,
+        signingSeed: key.seed,
+        manifest: manifest(name),
+        readers: [memo],
+      ),
+      kept,
+    );
+  }
+
+  /// The app of [key] opened again on the store of [app].
+  Future<App> reopen(TestKey key, App app) => open(key, 'Notes', app.store);
+
+  Future<void> until(bool Function() done) async {
+    final end = DateTime.now().add(_wait);
+    while (!done()) {
+      if (DateTime.now().isAfter(end)) throw TimeoutException('not reached');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  /// [device] joins the set of [member]; the join connection has ended on
+  /// both sides when it returns.
+  Future<void> join(
+    App member,
+    App device, {
+    bool Function()? beforeClose,
+  }) async {
+    final listener = await member.node.listen(
+      handlers: member.handlers,
+      address: loopback,
+      join: true,
+    );
+    final accepted = listener.connections.first;
+    final near = await device.node.connectToCode(
+      listener.code,
+      handlers: device.handlers,
+      join: true,
+    );
+    final far = await accepted;
+    final nearEvents = StreamIterator(near.events);
+    final farEvents = StreamIterator(far.events);
+    while (await farEvents.moveNext().timeout(_wait)) {
+      if (farEvents.current is JoinRequested) break;
+    }
+    await far.acceptJoin();
+    while (await nearEvents.moveNext().timeout(_wait)) {
+      if (nearEvents.current is Joined) break;
+    }
+    if (beforeClose != null) await until(beforeClose);
+    await near.close();
+    while (await farEvents.moveNext().timeout(_wait)) {}
+    await listener.close();
+  }
+
+  /// [from] connects to [to]; gives both ends and the events until the end
+  /// of each.
+  Future<
+    (AxtConnection, AxtConnection, Future<List<ConnectionEvent>>, Future<void>)
+  >
+  connect(App from, App to) async {
+    final listener = await to.node.listen(
+      handlers: to.handlers,
+      address: loopback,
+    );
+    final accepted = listener.connections.first;
+    final near = await from.node.connect(
+      addresses: [loopback],
+      port: listener.port,
+      handlers: from.handlers,
+      expectedKey: to.node.publicKey,
+    );
+    final far = await accepted;
+    final farEvents = far.events.toList().timeout(_wait);
+    final nearEnded = near.events.toList().timeout(_wait);
+    await listener.close();
+    return (near, far, farEvents, nearEnded.then((_) {}));
+  }
+
+  /// The record message of [id] in [file], read by [reader].
+  Future<({Kind kind, int version, Map<String, Object?>? value})> sent(
+    App reader,
+    Uint8List file,
+    String id,
+  ) async {
+    final preview = await reader.node.inspect(file);
+    final message = preview.file.records.singleWhere(
+      (m) => m.envelope.record!.id == id,
+    );
+    return (
+      kind: message.envelope.kind,
+      version: message.envelope.record!.version,
+      value: message.envelope.kind == Kind.data
+          ? memo.decode(Uint8List.sublistView(message.envelope.body, 10))
+          : null,
+    );
+  }
+
+  test('a record of the set is composed from its field states, a list '
+      'merged per element from its parts', () {
+    final schema = Schema.parse(
+      jsonEncode({
+        'type': 'record',
+        'name': 'org.example.T',
+        'fields': [
+          {'name': 'title', 'type': 'string'},
+          {'name': 'note', 'type': 'string', 'default': 'none'},
+          {
+            'name': 'extensions',
+            'type': {
+              'type': 'array',
+              'items': {
+                'type': 'record',
+                'name': 'axt.Extension',
+                'fields': [
+                  {'name': 'name', 'type': 'string'},
+                  {'name': 'data', 'type': 'bytes'},
+                ],
+              },
+            },
+          },
+        ],
+      }),
+    ) as RecordSchema;
+    final items = AvroCodec(
+      writer: (schema.fields[2].schema as ArraySchema).items,
+    );
+    Map<String, Object?> element(String name) => {
+      'name': name,
+      'data': Uint8List.fromList([1]),
+    };
+    FieldState part(List<int> value) =>
+        FieldState(Uint8List.fromList(value), Uint8List(8), 1, Uint8List(32));
+    final state = SyncState({
+      'title': part(AvroCodec(writer: schema.fields[0].schema).encode('hi')),
+      'extensions': part(orderValue(['c.C', 'a.A', 'x.X', 'c.C'])),
+      for (final name in ['a.A', 'b.B', 'c.C', 'B.B'])
+        'extensions/$name': part([2, ...items.encode(element(name))]),
+      'extensions/d.D': part([0]),
+    });
+    expect(composeRecord(state, schema, (_) => schema), {
+      'title': 'hi',
+      'note': 'none',
+      'extensions': [
+        element('c.C'),
+        element('a.A'),
+        element('B.B'),
+        element('b.B'),
+      ],
+    });
+  });
+
+  test('a record created on one device reaches the other after both reopen '
+      'and connect', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    await join(first, second);
+    final id = newRecordId();
+    await first.node.create(id, memo, {'text': 'one', 'note': ''});
+
+    final a2 = await reopen(a, first);
+    final b2 = await reopen(b, second);
+    final (near, _, _, _) = await connect(a2, b2);
+    await until(() => b2.data.containsKey(id));
+    final change = b2.changes.single;
+    expect(change.id, id);
+    expect(change.type, 'org.example.Memo');
+    expect(change.kind, RecordChangeKind.changed);
+    expect(change.outcome, Outcome.applied);
+    expect(change.sender, toHex(b.public));
+    expect(change.value, {'text': 'one', 'note': ''});
+    await near.close();
+  });
+
+  test('a record of a lone device reaches a device that joins its set, in '
+      'the join connection', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    final id = newRecordId();
+    await first.node.create(id, memo, {'text': 'one', 'note': ''});
+    await join(first, second, beforeClose: () => second.data.containsKey(id));
+    expect(second.data[id], {'text': 'one', 'note': ''});
+
+    // A later connection brings nothing twice.
+    final (near, _, _, ended) = await connect(first, second);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    await near.close();
+    await ended;
+    expect(second.changes, hasLength(1));
+  });
+
+  test('two devices change different fields apart, and both hold both '
+      'changes', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    await join(first, second);
+    final id = newRecordId();
+    await first.node.create(id, memo, {'text': 'one', 'note': ''});
+    var (near, _, _, ended) = await connect(first, second);
+    await until(() => second.data.containsKey(id));
+    await near.close();
+    await ended;
+
+    await first.node.change(id, {'text': 'two', 'note': ''});
+    await second.node.change(id, {'text': 'one', 'note': 'b'});
+    (near, _, _, ended) = await connect(second, first);
+    const both = {'text': 'two', 'note': 'b'};
+    await until(() => first.data[id]?['note'] == 'b');
+    await until(() => second.data[id]?['text'] == 'two');
+    expect(first.data[id], both);
+    expect(second.data[id], both);
+    await near.close();
+  });
+
+  test(
+    'a record the app fails on is not acknowledged and comes again',
+    () async {
+      final first = await open(a, 'Notes');
+      final second = await open(b, 'Notes');
+      await join(first, second);
+      final id = newRecordId();
+      await first.node.create(id, memo, {'text': 'one', 'note': ''});
+      second.failWith = StateError('the app fails');
+
+      var (_, _, farEvents, ended) = await connect(first, second);
+      final events = await farEvents;
+      expect(
+        (events.last as ConnectionEnded).reason,
+        contains('could not be processed'),
+      );
+      await ended;
+      expect(second.changes, isEmpty);
+      // Nothing of the record stayed in the store of the device.
+      expect(utf8.decode(second.store.data['set'] ?? []), isNot(contains(id)));
+
+      second.failWith = null;
+      final (near, _, _, _) = await connect(first, second);
+      await until(() => second.data.containsKey(id));
+      expect(second.data[id], {'text': 'one', 'note': ''});
+      await near.close();
+    },
+  );
+
+  test('files of two devices of the set carry one value, each under its own '
+      'state stamp', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    final other = await open(c, 'Other');
+    await join(first, second);
+    final id = newRecordId();
+    final value = {'text': 'one', 'note': 'n'};
+    await first.node.create(id, memo, value);
+    final (near, _, _, ended) = await connect(first, second);
+    await until(() => second.data.containsKey(id));
+    await near.close();
+    await ended;
+
+    final fromA = await first.node.writeFile([
+      OutgoingRecord(id, memo, value),
+    ], receiver: c.public);
+    final fromB = await second.node.writeFile([
+      OutgoingRecord(id, memo, second.data[id]!),
+    ], receiver: c.public);
+    final ofA = await sent(other, fromA, id);
+    final ofB = await sent(other, fromB, id);
+    expect(ofA.kind, Kind.data);
+    expect(ofB.kind, Kind.data);
+    expect(ofA.value, value);
+    expect(ofB.value, value);
+    // The second device took a state stamp of its own when it merged the
+    // record (sync.md, sections 3.3 and 5.1): a receiver applies the higher
+    // version and takes the other for stale.
+    expect(ofB.version, greaterThan(ofA.version));
+    final applied = await other.node.apply(
+      await other.node.inspect(fromB),
+      acceptSender: true,
+      onRecord: other.handlers.onRecord,
+      currentValue: other.handlers.currentValue,
+    );
+    expect(applied.records.single.result, 'APPLIED');
+    final late = await other.node.apply(
+      await other.node.inspect(fromA),
+      acceptSender: true,
+      onRecord: other.handlers.onRecord,
+      currentValue: other.handlers.currentValue,
+    );
+    expect(late.records.single.result, 'STALE');
+    expect(other.data[id], value);
+  });
+
+  test('a lone device keeps its changes through a reopen, and a change '
+      'that changes nothing takes no stamp', () async {
+    var app = await open(a, 'Notes');
+    final other = await open(c, 'Other');
+    final id = newRecordId();
+    await app.node.create(id, memo, {'text': 'one', 'note': 'n'});
+
+    Future<SetDevice> device() =>
+        SetDevice.fromSnapshot(a.seed, app.store.data['set']!);
+    final before = app.store.data['set'];
+    await app.node.change(id, {'text': 'one', 'note': 'n'});
+    expect(app.store.data['set'], before);
+
+    final noteStamp = (await device()).records[id]!.state.fields['note']!.stamp;
+    await app.node.change(id, {'text': 'two', 'note': 'n'});
+    final changed = (await device()).records[id]!.state;
+    expect(changed.fields['note']!.stamp, noteStamp);
+    expect(changed.fields['text']!.stamp, greaterThan(noteStamp));
+
+    Future<({Kind kind, int version, Map<String, Object?>? value})>
+    now() async => sent(
+      other,
+      await app.node.writeFile([
+        OutgoingRecord(id, memo, const {'text': '', 'note': ''}),
+      ], receiver: c.public),
+      id,
+    );
+
+    app = await reopen(a, app);
+    final two = await now();
+    expect(two.kind, Kind.data);
+    expect(two.value, {'text': 'two', 'note': 'n'});
+
+    await app.node.delete(id);
+    await expectLater(
+      app.node.change(id, {'text': 'x', 'note': ''}),
+      throwsStateError,
+    );
+    app = await reopen(a, app);
+    final deleted = await now();
+    expect(deleted.kind, Kind.delete);
+    expect(deleted.version, greaterThan(two.version));
+
+    await app.node.undelete(id);
+    app = await reopen(a, app);
+    final back = await now();
+    expect(back.kind, Kind.data);
+    expect(back.value, {'text': 'two', 'note': 'n'});
+    expect(back.version, greaterThan(deleted.version));
+    await expectLater(
+      app.node.create(id, memo, {'text': '', 'note': ''}),
+      throwsStateError,
+    );
+  });
+}

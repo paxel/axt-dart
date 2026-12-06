@@ -1,0 +1,230 @@
+part of 'node.dart';
+
+/// A message of the app's set device for the sibling whose key, as
+/// hexadecimal text, is [to].
+typedef _ToSibling = ({String to, Uint8List message});
+
+/// The records of the app's own set (`spec/sync.md`): the [SetDevice] of the
+/// app, kept in the store under `set`, and what goes between it, the app
+/// and the siblings.
+extension _SetSync on AxtNode {
+  /// The app's set device, loaded from the store or made for its set.
+  ///
+  /// Its `highest` is one counter with the stamps of the app's own records
+  /// outside the set (`stamp`), so that no stamp is given twice
+  /// (`spec/sync.md`, section 2.2).
+  Future<SetDevice> _set() async {
+    final cached = _setDevice;
+    if (cached != null) return cached;
+    final stored = await _store.read('set');
+    final SetDevice device;
+    if (stored != null) {
+      device = await SetDevice.fromSnapshot(_seed, stored);
+    } else {
+      final own = await _ownSet();
+      final key = _hex(publicKey);
+      device = await SetDevice.create(
+        _seed,
+        [
+          for (final k in own.current)
+            if (k != key) k,
+        ]..sort(),
+        removed: own.removed,
+      );
+    }
+    final counted = await _store.read('stamp');
+    if (counted != null) {
+      device.highest = max(device.highest, _decode(counted)! as int);
+    }
+    device
+      ..randomPart = (() => _random.nextInt(32768))
+      ..newId = newRecordId;
+    for (final type in _readerTypes.values) {
+      device.keepDescription(type.datum);
+    }
+    return _setDevice = device;
+  }
+
+  /// The app's set device if the app has one in its store, or null.
+  Future<SetDevice?> _heldSet() async =>
+      _setDevice ?? (await _store.read('set') == null ? null : await _set());
+
+  Future<void> _saveSet(SetDevice device) async {
+    await _store.write('set', device.snapshot());
+    await _store.write('stamp', _encode(device.highest));
+  }
+
+  /// Brings the siblings of [device] in line with the app's set: a device
+  /// that joined is added (`spec/sync.md`, section 12.3), a removed one is
+  /// removed (section 12.2). Gives what the device sends, and the keys it
+  /// added.
+  Future<(List<Uint8List>, Set<String>)> _reconcile(SetDevice device) async {
+    final own = await _ownSet();
+    final key = _hex(publicKey);
+    final current = {
+      for (final k in own.current)
+        if (k != key) k,
+    };
+    for (final sibling in device.siblings.toList()) {
+      if (!current.contains(sibling)) device.remove(sibling);
+    }
+    final added = {
+      for (final k in current.toList()..sort())
+        if (!device.siblings.contains(k)) k,
+    };
+    final sent = <Uint8List>[];
+    for (final sibling in added) {
+      sent.addAll(await device.add(sibling));
+    }
+    return (sent, added);
+  }
+
+  /// One step of the set device, in the transaction that runs it: [step]
+  /// gets the device, set to the clock, and the keys of the siblings just
+  /// added. The device is saved after it; gives what it sends.
+  Future<List<_ToSibling>> _setStep(
+    Future<List<Uint8List>> Function(SetDevice device, Set<String> added) step,
+  ) async {
+    final device = await _set();
+    device.at(_clock().millisecondsSinceEpoch, const []);
+    final (sent, added) = await _reconcile(device);
+    sent.addAll(await step(device, added));
+    final out = [
+      for (final m in sent) (to: _addresseeOf(m), message: m),
+      for (final (to, m) in device.takePassed()) (to: to, message: m),
+    ];
+    await _saveSet(device);
+    return out;
+  }
+
+  /// The key in the `to` of the body of [message], as hexadecimal text.
+  static String _addresseeOf(Uint8List message) {
+    final envelope = decodeMessage(message);
+    final body =
+        decodeBody(envelope.kind, envelope.body)! as Map<String, Object?>;
+    return _hex(body['to']! as Uint8List);
+  }
+
+  /// Sends [messages] in the open connections to their siblings whose
+  /// exchange has begun; one for a sibling without such a connection is
+  /// dropped, and the device sends what is due again when the next
+  /// connection begins (`spec/sync.md`, sections 10.3 and 13.1).
+  void _toSiblings(List<_ToSibling> messages) {
+    for (final (:to, :message) in messages) {
+      final connection = _connections
+          .where(
+            (c) => c._siblingOpen && c._peer != null && _hex(c._peer!) == to,
+          )
+          .lastOrNull;
+      connection?._local.send(message);
+    }
+  }
+
+  /// A change of the app's user to the record [id], as [body] makes it on
+  /// the set device and its record, or null; one step in one transaction.
+  Future<void> _userStep(
+    String id,
+    Future<(bool, List<Uint8List>)?> Function(SetDevice device, SetRecord? held)
+    body,
+  ) async {
+    await _checkNotRemoved();
+    final key = uuidKey(id);
+    if (key == null) throw ArgumentError.value(id, 'id', 'not a UUID');
+    final sent = await _transaction(
+      () => _setStep((device, _) async {
+        final done = await body(device, device.records[key]);
+        if (done == null) return const [];
+        if (!done.$1) {
+          throw StateError('no stamp is left for a change (sync.md, 2.3)');
+        }
+        return done.$2;
+      }),
+    );
+    _toSiblings(sent);
+  }
+
+  /// The app's type [name]: one of its readers, or else the latest version
+  /// of it that the set device holds a description of; null for none.
+  TypeDescription? _typeNamed(SetDevice device, String name) {
+    for (final type in _readerTypes.values) {
+      if (type.name == name) return type;
+    }
+    TypeDescription? latest;
+    for (final description in device.descriptions) {
+      final type = TypeDescription.of(description);
+      if (type.name == name &&
+          (latest == null ||
+              sync.axtVersionOf(type.schema) >
+                  sync.axtVersionOf(latest.schema))) {
+        latest = type;
+      }
+    }
+    return latest;
+  }
+
+  /// The schema the set device holds with the fingerprint [fp], or null.
+  static Schema? _schemaOf(SetDevice device, Uint8List fp) {
+    final text = device.schemaText(_hex(fp));
+    return text == null ? null : parseTypeSchema(text);
+  }
+
+  /// The value of the record [held] in [state], read with the app's type
+  /// of it, or else with the schema of one of its field states; null for a
+  /// deleted record (`spec/sync.md`, sections 4.3 and 25.4).
+  Map<String, Object?>? _valueOf(
+    SetDevice device,
+    SetRecord held,
+    sync.SyncState state,
+  ) {
+    if (state.deleted) return null;
+    var reader = _typeNamed(device, held.type)?.schema;
+    if (reader == null) {
+      for (final f in state.fields.values) {
+        if (_schemaOf(device, f.schema) case final RecordSchema schema) {
+          reader = schema;
+          break;
+        }
+      }
+    }
+    if (reader == null) return const {};
+    return sync.composeRecord(state, reader, (fp) => _schemaOf(device, fp));
+  }
+
+  /// Hands the app every record of [device] whose value or presence changed
+  /// since [before], the states of its records then.
+  Future<void> _tellApp(
+    SetDevice device,
+    Map<String, sync.SyncState> before,
+    Future<void> Function(RecordChange change) onRecord,
+  ) async {
+    for (final MapEntry(:key, value: held) in device.records.entries) {
+      final old = before[key];
+      if (identical(old, held.state)) continue;
+      final value = _valueOf(device, held, held.state);
+      final RecordChangeKind kind;
+      if (old == null) {
+        kind = value == null
+            ? RecordChangeKind.deleted
+            : RecordChangeKind.changed;
+      } else if (old.deleted) {
+        if (value == null) continue;
+        kind = RecordChangeKind.undeleted;
+      } else if (value == null) {
+        kind = RecordChangeKind.deleted;
+      } else {
+        if (sameValue(_valueOf(device, held, old), value)) continue;
+        kind = RecordChangeKind.changed;
+      }
+      await onRecord(
+        RecordChange(
+          sender: _hex(publicKey),
+          id: device.idOf(key) ?? key,
+          type: held.type,
+          value: value,
+          outcome: Outcome.applied,
+          kind: kind,
+        ),
+      );
+    }
+  }
+}

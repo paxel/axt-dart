@@ -1073,8 +1073,25 @@ final class SetDevice {
   /// Whether the step left a random part undrawn.
   bool get partsLeft => _clock.r.isNotEmpty;
 
+  /// The source of the random parts once those of [at] are drawn, drawing
+  /// uniformly from 0 to 32,767 (section 2.2); none by default. Not
+  /// persisted.
+  int Function()? randomPart;
+
+  /// The source of the ids of offers, requests and forwards once the given
+  /// ones are used: a new UUID each time; none by default. Not persisted.
+  String Function()? newId;
+
+  /// Adds an id of [newId] to [ids] when it is empty.
+  void _fill(List<String> ids) {
+    final id = newId;
+    if (ids.isEmpty && id != null) ids.add(id());
+  }
+
   int _draw() {
     if (_clock.r.isEmpty) {
+      final part = randomPart;
+      if (part != null) return part();
       throw StateError('no random part for a stamp the device takes');
     }
     return _clock.r.removeAt(0);
@@ -1102,6 +1119,23 @@ final class SetDevice {
       if (text != null) _schemas.putIfAbsent(fp, () => text);
     }
   }
+
+  /// Holds the schema derived from the valid description [description] as
+  /// one of its own writer schemas, with that description (section 7.3);
+  /// a schema it holds stays as it is.
+  void keepDescription(Description description) {
+    final text = TypeDescription.of(description).schemaText;
+    final fp = fingerprintOf(text);
+    _schemas.putIfAbsent(fp, () => text);
+    _descriptions.putIfAbsent(fp, () => description);
+  }
+
+  /// The descriptions it holds of its own writer schemas.
+  Iterable<Description> get descriptions => _descriptions.values;
+
+  /// The id of the record of the set [key] as it was first written, or
+  /// null for a record the device does not hold.
+  String? idOf(String key) => _ids[key];
 
   Description _descriptionOf(String fp) =>
       _descriptions[fp] ??
@@ -1232,6 +1266,7 @@ final class SetDevice {
   }
 
   Future<Uint8List> _offer(String sibling, String fp, int count) async {
+    _fill(offerIds);
     final offerId = offerIds.isEmpty
         ? throw StateError('no id for an offer')
         : offerIds.removeAt(0);
@@ -1449,6 +1484,7 @@ final class SetDevice {
             if (f.hash == h) f,
         ];
         final String fid;
+        if (again.isEmpty) _fill(forwardIds);
         if (again.isNotEmpty) {
           fid = again.first.id;
         } else if (forwardIds.isEmpty) {
@@ -1556,6 +1592,7 @@ final class SetDevice {
 
   Future<List<Uint8List>> _ask(String sibling) async {
     if (_requests.containsKey(sibling)) return [];
+    _fill(requestIds);
     if (requestIds.isEmpty) throw StateError('no id for a request');
     if (_requests.isEmpty) {
       _asked = day;
