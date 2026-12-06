@@ -294,6 +294,10 @@ final class LiveApp {
     'detail': '',
   });
 
+  /// The `ERROR` of [code] about [message], to the other app.
+  Future<Uint8List> error(Uint8List message, ErrorCode code) =>
+      _error(message, code);
+
   /// The connection ends; offers end with it (section 4.3).
   void closeConnection() {
     _signedManifest = false;

@@ -30,6 +30,7 @@ final class App {
 final loopback = InternetAddress.loopbackIPv4;
 
 void main() {
+  group('join', joinTests);
   late TestKey a, b;
   setUpAll(() async {
     a = await TestKey.named('connection a');
@@ -229,5 +230,197 @@ void main() {
     );
     await near.close();
     await listener.close();
+  });
+}
+
+void joinTests() {
+  late TestKey a, b, c;
+  setUpAll(() async {
+    a = await TestKey.named('join member');
+    b = await TestKey.named('join new device');
+    c = await TestKey.named('join other app');
+  });
+
+  Future<App> app(TestKey key, String name) async {
+    final store = MemoryStore();
+    return App(
+      await AxtNode.open(
+        store: store,
+        signingSeed: key.seed,
+        manifest: manifest(name),
+        readers: [memo],
+      ),
+      store,
+    );
+  }
+
+  Future<T> next<T extends ConnectionEvent>(
+    StreamIterator<ConnectionEvent> events,
+  ) async {
+    while (await events.moveNext().timeout(const Duration(seconds: 10))) {
+      if (events.current is T) return events.current as T;
+    }
+    throw StateError('no $T before the end');
+  }
+
+  /// [member] shows a join code, [device] scans it.
+  Future<
+    (
+      AxtConnection,
+      StreamIterator<ConnectionEvent>,
+      AxtConnection,
+      StreamIterator<ConnectionEvent>,
+      AxtListener,
+    )
+  >
+  scan(App member, App device) async {
+    final listener = await member.node.listen(
+      handlers: member.handlers,
+      address: loopback,
+      join: true,
+    );
+    expect(listener.code.join, isTrue);
+    final code = await QrPayload.parse(await listener.code.text());
+    final accepted = listener.connections.first;
+    final near = await device.node.connectToCode(
+      code,
+      handlers: device.handlers,
+      join: true,
+    );
+    final far = await accepted;
+    return (
+      near,
+      StreamIterator(near.events),
+      far,
+      StreamIterator(far.events),
+      listener,
+    );
+  }
+
+  test('a new device joins the set of the code it scanned', () async {
+    final member = await app(a, 'Notes');
+    final device = await app(b, 'Notes');
+    final (near, nearEvents, far, farEvents, listener) = await scan(
+      member,
+      device,
+    );
+    final request = await next<JoinRequested>(farEvents);
+    expect(request.key, b.public);
+    expect(request.shortFingerprint, device.node.shortFingerprintOfOwnKey);
+    await far.acceptJoin();
+    await next<Joined>(nearEvents);
+    // The connection goes on between two devices of the set.
+    expect((await next<ManifestReceived>(nearEvents)).appName, 'Notes');
+    expect((await next<ManifestReceived>(farEvents)).appName, 'Notes');
+    await listener.close();
+
+    // The device's chain makes another app take both keys for one sender.
+    final other = await app(c, 'Other');
+    final otherListener = await other.node.listen(
+      handlers: other.handlers,
+      address: loopback,
+    );
+    final incoming = StreamIterator(otherListener.connections);
+    Future<AxtConnection> nextConnection() async {
+      await incoming.moveNext();
+      return incoming.current;
+    }
+
+    var accepted = nextConnection();
+    final fromDevice = await device.node.connect(
+      addresses: [loopback],
+      port: otherListener.port,
+      handlers: device.handlers,
+    );
+    var at = StreamIterator((await accepted).events);
+    expect((await next<PeerConnected>(at)).firstContact, isTrue);
+    final otherSide = at;
+    await (await accepted).acceptPeer();
+    await next<ManifestReceived>(otherSide);
+    await fromDevice.close();
+    await next<ConnectionEnded>(otherSide);
+
+    accepted = nextConnection();
+    final fromMember = await member.node.connect(
+      addresses: [loopback],
+      port: otherListener.port,
+      handlers: member.handlers,
+    );
+    at = StreamIterator((await accepted).events);
+    expect((await next<PeerConnected>(at)).firstContact, isFalse);
+    await fromMember.close();
+    await otherListener.close();
+  });
+
+  test('a declined join reaches the new device', () async {
+    final member = await app(a, 'Notes');
+    final device = await app(b, 'Notes');
+    final (_, nearEvents, far, farEvents, listener) = await scan(
+      member,
+      device,
+    );
+    await next<JoinRequested>(farEvents);
+    await far.rejectJoin();
+    expect((await next<JoinRejected>(nearEvents)).reason, contains('declined'));
+    await next<ConnectionEnded>(nearEvents);
+    await listener.close();
+    // Nothing of the member became the device's.
+    expect(device.store.data.containsKey('chain'), isFalse);
+  });
+
+  test('a join code is used only when the user asked to join', () async {
+    final member = await app(a, 'Notes');
+    final device = await app(b, 'Notes');
+    final listener = await member.node.listen(
+      handlers: member.handlers,
+      address: loopback,
+      join: true,
+    );
+    await expectLater(
+      device.node.connectToCode(listener.code, handlers: device.handlers),
+      throwsArgumentError,
+    );
+    final plain = await member.node.listen(
+      handlers: member.handlers,
+      address: loopback,
+    );
+    await expectLater(
+      device.node.connectToCode(
+        plain.code,
+        handlers: device.handlers,
+        join: true,
+      ),
+      throwsArgumentError,
+    );
+    await listener.close();
+    await plain.close();
+  });
+
+  test('a device of a set does not join another set', () async {
+    final member = await app(a, 'Notes');
+    final device = await app(b, 'Notes');
+    final (_, nearEvents, far, farEvents, listener) = await scan(
+      member,
+      device,
+    );
+    await next<JoinRequested>(farEvents);
+    await far.acceptJoin();
+    await next<Joined>(nearEvents);
+    await listener.close();
+    final third = await app(c, 'Notes');
+    final again = await third.node.listen(
+      handlers: third.handlers,
+      address: loopback,
+      join: true,
+    );
+    await expectLater(
+      member.node.connectToCode(
+        again.code,
+        handlers: member.handlers,
+        join: true,
+      ),
+      throwsStateError,
+    );
+    await again.close();
   });
 }

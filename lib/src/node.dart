@@ -19,6 +19,7 @@ import 'ed25519.dart' as ed25519;
 import 'envelope.dart';
 import 'errors.dart';
 import 'file_reader.dart';
+import 'limits.dart';
 import 'links.dart' show withoutLinks;
 import 'live_session.dart';
 import 'local_connection.dart';
@@ -31,6 +32,7 @@ import 'signing.dart';
 import 'type_description.dart';
 
 part 'connection.dart';
+part 'own_set.dart';
 
 /// The key-value storage of bytes that the app implements for the library.
 ///
@@ -388,12 +390,17 @@ final class AxtNode {
   /// advertises itself under [instance] until [AxtListener.close].
   ///
   /// The records of every connection go through [handlers], as in [apply].
+  ///
+  /// With [join], the listener's code is a join code, by which a new device
+  /// of the app's user joins the app's set: a connection to it brings
+  /// [JoinRequested] for one new device (`spec/transports.md`, section 4.7).
   Future<AxtListener> listen({
     required RecordHandlers handlers,
     InternetAddress? address,
     int port = 0,
     AxtDiscovery? discovery,
     String? instance,
+    bool join = false,
   }) async {
     final local = await LocalListener.bind(
       address: address ?? InternetAddress.anyIPv4,
@@ -412,11 +419,38 @@ final class AxtNode {
         rethrow;
       }
     }
+    final joinCode = join ? _JoinCode() : null;
+    final bound = address ?? InternetAddress.anyIPv4;
+    final addresses =
+        bound == InternetAddress.anyIPv4 || bound == InternetAddress.anyIPv6
+        ? await _localAddresses()
+        : [bound];
     return AxtListener._(
       local,
       advertising,
-      local.connections.map((c) => AxtConnection._(this, c, handlers)),
+      local.connections.map(
+        (c) => AxtConnection._(this, c, handlers, joinCode: joinCode),
+      ),
+      QrPayload(
+        signingKey: publicKey,
+        local: QrLocal([
+          for (final a in addresses.take(limit('transports.qr_addresses')))
+            a.rawAddress,
+        ], local.port),
+        join: join,
+      ),
     );
+  }
+
+  /// The IPv4 addresses of the device on its networks, for its code.
+  static Future<List<InternetAddress>> _localAddresses() async {
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+    );
+    final addresses = [
+      for (final i in interfaces) ...i.addresses.where((a) => !a.isLoopback),
+    ];
+    return addresses.isEmpty ? [InternetAddress.loopbackIPv4] : addresses;
   }
 
   /// Connects to the first of [addresses] that answers on [port], such as
@@ -443,24 +477,50 @@ final class AxtNode {
 
   /// Connects to the app of a scanned [code] on the local network.
   ///
-  /// Throws [ArgumentError] for a code without `local`, and
+  /// With [join], which the app sets only when its user asked to join, the
+  /// code must be a join code: the app asks the device that shows it to add
+  /// it to that device's set, and the connection reports [Joined] or
+  /// [JoinRejected]. A sent request binds the app (`spec/keys.md`, section
+  /// 5.2): if the join is not completed and the user no longer wants it,
+  /// the app opens the library with a new signing key before it sends
+  /// anything else.
+  ///
+  /// Throws [ArgumentError] for a code without `local`, for a join code
+  /// without [join] and for [join] with another code; [StateError] for
+  /// [join] when the app's set has or had another device; and
   /// [SocketException] when no address answers.
   Future<AxtConnection> connectToCode(
     QrPayload code, {
     required RecordHandlers handlers,
-  }) {
+    bool join = false,
+  }) async {
     final local = code.local;
     if (local == null) {
       throw ArgumentError.value(code, 'code', 'no local network address');
     }
-    return connect(
-      addresses: [
-        for (final address in local.addresses)
-          InternetAddress.fromRawAddress(address),
-      ],
-      port: local.port,
-      handlers: handlers,
-      expectedKey: code.signingKey,
+    if (code.join != join) {
+      throw ArgumentError.value(
+        code,
+        'code',
+        join ? 'not a join code' : 'a join code, and no join was asked for',
+      );
+    }
+    if (join && (await _ownChain()).isNotEmpty) {
+      throw StateError('the app is in a device set already');
+    }
+    return AxtConnection._(
+      this,
+      await LocalConnection.connect(
+        addresses: [
+          for (final address in local.addresses)
+            InternetAddress.fromRawAddress(address),
+        ],
+        port: local.port,
+        seed: _seed,
+        expectedKey: code.signingKey,
+      ),
+      handlers,
+      joinTo: join ? code.signingKey : null,
     );
   }
 

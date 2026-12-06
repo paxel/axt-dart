@@ -73,6 +73,31 @@ final class ErrorReceived extends ConnectionEvent {
   final String code;
 }
 
+/// A new device asks to join the app's set, on a join listener: the app
+/// asks its user, with the [shortFingerprint] of its [key], to compare
+/// with the one the new device shows, and answers by
+/// [AxtConnection.acceptJoin] or [AxtConnection.rejectJoin].
+final class JoinRequested extends ConnectionEvent {
+  const JoinRequested(this.key, this.shortFingerprint);
+
+  final Uint8List key;
+  final String shortFingerprint;
+}
+
+/// The app joined the set of the device whose code it scanned; the
+/// connection goes on between two devices of the set.
+final class Joined extends ConnectionEvent {
+  const Joined();
+}
+
+/// The join did not happen: the member declined or rejected it, or its
+/// chain does not add this device. The app took nothing of it.
+final class JoinRejected extends ConnectionEvent {
+  const JoinRejected(this.reason);
+
+  final String reason;
+}
+
 /// The connection ended; no event follows.
 final class ConnectionEnded extends ConnectionEvent {
   const ConnectionEnded(this.reason);
@@ -90,7 +115,7 @@ typedef RecordHandlers = ({
 /// A server on the local network: it listens while the app shows its code
 /// or advertises itself (`spec/transports.md`, section 4.1).
 final class AxtListener {
-  AxtListener._(this._local, this._advertising, this.connections);
+  AxtListener._(this._local, this._advertising, this.connections, this.code);
 
   final LocalListener _local;
   final Advertising? _advertising;
@@ -101,6 +126,11 @@ final class AxtListener {
   /// The TCP port it listens on, for the app's code.
   int get port => _local.port;
 
+  /// The code to show while it listens, with the addresses it listens on;
+  /// a join code for a listener of [AxtNode.listen] with `join`. The app
+  /// adds the relay with its encryption key where it has one.
+  final QrPayload code;
+
   /// Stops listening and advertising; open connections stay.
   Future<void> close() async {
     await _advertising?.stop();
@@ -110,7 +140,15 @@ final class AxtListener {
 
 /// One live connection with one other app (`spec/protocol.md`).
 final class AxtConnection {
-  AxtConnection._(this._node, this._local, this._handlers) {
+  AxtConnection._(
+    this._node,
+    this._local,
+    this._handlers, {
+    _JoinCode? joinCode,
+    Uint8List? joinTo,
+  }) : _joinCode = joinCode,
+       _joinTo = joinTo,
+       _joinWaits = joinCode != null || joinTo != null {
     _local.events.listen(
       (event) => _queue = _queue.then((_) => _on(event)),
       onDone: () => _queue = _queue.then((_) => _end('the connection ended')),
@@ -128,6 +166,23 @@ final class AxtConnection {
   bool _ended = false;
   final List<Uint8List> _held = [];
   late final _NodeRecords _records = _NodeRecords(_node, _handlers);
+  late Uint8List _manifestBody;
+
+  /// On a join listener: the code's state.
+  final _JoinCode? _joinCode;
+
+  /// For a new device: the key of the member whose join code it scanned.
+  final Uint8List? _joinTo;
+
+  /// Whether the join is not answered yet; until then neither device
+  /// sends its chain or its `MANIFEST` (`spec/protocol.md`, section 3.3).
+  bool _joinWaits;
+
+  /// The checked `DEVICE_JOIN` whose question waits for the user.
+  Uint8List? _asked;
+
+  /// The chain the member answers with, as it arrives.
+  final List<Uint8List> _joinChain = [];
 
   /// How many messages of a first contact are kept until its user decides
   /// (`spec/keys.md`, section 3.2); later ones are dropped.
@@ -164,13 +219,17 @@ final class AxtConnection {
     _peer = key;
     final node = _node;
     final receiver = await node._receiver();
-    final state = receiver.stateOf(_hex(key));
-    if (state == KeyState.removed) {
+    final own = await node._ownSet();
+    final hex = _hex(key);
+    final sibling = own.current.contains(hex);
+    final state = sibling ? KeyState.current : receiver.stateOf(hex);
+    if (state == KeyState.removed || own.removed.contains(hex)) {
       await _close('the other app is a removed key');
       return;
     }
-    _accepted = state == KeyState.current;
-    final manifest = AvroCodec(
+    // The key of another device of the set needs no confirmation.
+    _accepted = state == KeyState.current || _joinWaits;
+    final manifest = _manifestBody = AvroCodec(
       writer: axtSchema('axt.Manifest'),
     ).encodeSingleObject(await node._store.transaction(node._revisedManifest));
     _live = await LiveApp.open(
@@ -185,17 +244,190 @@ final class AxtConnection {
       askUser: true,
     );
     _events.add(
-      PeerConnected(key, shortFingerprint(key), state == KeyState.unknown),
+      PeerConnected(
+        key,
+        shortFingerprint(key),
+        state == KeyState.unknown && !_joinWaits,
+      ),
     );
-    _local.send(await node._signLive(Kind.manifest, null, manifest));
+    if (_joinTo case final member?) {
+      await _sendJoin(member);
+    } else if (!_joinWaits) {
+      await _sendStart();
+    }
+  }
+
+  /// The first messages of the app (`spec/protocol.md`, section 3.1): its
+  /// chain where it is due, and its `MANIFEST`.
+  Future<void> _sendStart({bool wholeChain = false}) async {
+    final node = _node;
+    final chain = await node._store.transaction(
+      () async =>
+          wholeChain ? await node._ownChain() : await node._chainFor(_peer!),
+    );
+    chain.forEach(_local.send);
+    _local.send(await node._signLive(Kind.manifest, null, _manifestBody));
+  }
+
+  /// The new device asks the member [member] to add it
+  /// (`spec/keys.md`, section 5.2, step 3).
+  Future<void> _sendJoin(Uint8List member) async {
+    final node = _node;
+    final proof = await ed25519.sign(
+      node._seed,
+      deviceAddProofBytes(member, node.publicKey),
+    );
+    final body = AvroCodec(writer: axtSchema('axt.DeviceJoin'))
+        .encodeSingleObject({'to': member, 'proof': proof});
+    _local.send(await node._signLive(Kind.deviceJoin, null, body));
   }
 
   Future<void> _message(Uint8List message) async {
+    if (_joinCode != null && await _onDeviceJoin(message)) return;
+    if (_joinTo != null && _joinWaits) {
+      await _whileJoining(message);
+      return;
+    }
+    if (_joinWaits) return;
     if (!_accepted) {
       await _peekManifest(message);
       if (_held.length < heldMessages) _held.add(message);
       return;
     }
+    await _process(message);
+  }
+
+  /// The member's part: a `DEVICE_JOIN` on a join listener, answered by
+  /// `spec/keys.md`, section 5.2. Gives whether [message] was one.
+  Future<bool> _onDeviceJoin(Uint8List message) async {
+    final Envelope envelope;
+    try {
+      envelope = decodeMessage(message);
+    } on AxtException {
+      return false;
+    }
+    if (envelope.kind != Kind.deviceJoin) return false;
+    final node = _node;
+    final own = await node._ownSet();
+    final JoinAction action;
+    try {
+      action = await answerDeviceJoin(
+        message,
+        member: node.publicKey,
+        current: own.current,
+        removed: own.removed,
+        first: _joinCode!.first,
+      );
+    } on AxtException catch (e) {
+      if (e.code == ErrorCode.deviceRejected) {
+        _local.send(await _live!.error(message, ErrorCode.deviceRejected));
+        await _close('the join was rejected');
+      }
+      return true;
+    }
+    switch (action) {
+      case JoinAction.ignore:
+        break;
+      case JoinAction.sendChain:
+        _joinCode.first ??= envelope.sender;
+        await _joined(wholeChain: true);
+      case JoinAction.ask:
+        _joinCode.first ??= envelope.sender;
+        // A repeat while the question is open leaves it open.
+        if (_asked == null) {
+          _asked = message;
+          _events.add(
+            JoinRequested(envelope.sender, shortFingerprint(envelope.sender)),
+          );
+        }
+    }
+    return true;
+  }
+
+  /// The two devices are of one set: the connection goes on with the first
+  /// messages of `spec/protocol.md`, section 3.1.
+  Future<void> _joined({bool wholeChain = false}) async {
+    final first = _joinWaits;
+    _joinWaits = false;
+    _accepted = true;
+    if (first) {
+      await _sendStart(wholeChain: wholeChain);
+    } else {
+      // A repeat of the DEVICE_JOIN is answered with the chain again.
+      (await _node._ownChain()).forEach(_local.send);
+    }
+  }
+
+  /// The member's user adds the device of a [JoinRequested]: the app signs
+  /// its `DEVICE_ADD`, keeps it in its chain, and answers with the chain.
+  Future<void> acceptJoin() => _queue = _queue.then((_) async {
+    final asked = _asked;
+    if (_ended || asked == null) return;
+    _asked = null;
+    final node = _node;
+    final envelope = decodeMessage(asked);
+    final join =
+        decodeBody(Kind.deviceJoin, envelope.body)! as Map<String, Object?>;
+    final body = AvroCodec(
+      writer: axtSchema('axt.DeviceAdd'),
+    ).encodeSingleObject({'device': envelope.sender, 'proof': join['proof']});
+    await node._store.transaction(() async {
+      final add = await node._signLive(Kind.deviceAdd, null, body);
+      await node._saveOwnChain([...await node._ownChain(), add]);
+    });
+    await _joined(wholeChain: true);
+  });
+
+  /// The member's user declines the device of a [JoinRequested]: the app
+  /// answers `DEVICE_REJECTED` and closes the connection.
+  Future<void> rejectJoin() => _queue = _queue.then((_) async {
+    final asked = _asked;
+    if (_ended || asked == null) return;
+    _asked = null;
+    _local.send(await _live!.error(asked, ErrorCode.deviceRejected));
+    await _close('the join was declined');
+  });
+
+  /// The new device's part: it takes the member's chain, up to the first
+  /// message of another kind, or its `DEVICE_REJECTED`
+  /// (`spec/keys.md`, section 5.2, step 5).
+  Future<void> _whileJoining(Uint8List message) async {
+    final Envelope envelope;
+    try {
+      envelope = decodeMessage(message);
+    } on AxtException {
+      return;
+    }
+    switch (envelope.kind) {
+      case Kind.deviceAdd || Kind.deviceRemove:
+        _joinChain.add(message);
+        return;
+      case Kind.error:
+        final body =
+            decodeBody(Kind.error, envelope.body)! as Map<String, Object?>;
+        if (body['code'] == ErrorCode.deviceRejected.code) {
+          _events.add(const JoinRejected('the member declined the join'));
+          await _close('the join was declined');
+        }
+        return;
+      default:
+        if (_joinChain.isEmpty) return;
+    }
+    final node = _node;
+    final chain = List.of(_joinChain);
+    _joinChain.clear();
+    if (!await takesJoinChain(
+      chain,
+      member: _joinTo!,
+      device: node.publicKey,
+    )) {
+      _events.add(const JoinRejected('the chain does not add this device'));
+      await _close('the join failed');
+      return;
+    }
+    await node._store.transaction(() => node._saveOwnChain(chain));
+    _events.add(const Joined());
+    await _joined();
     await _process(message);
   }
 
