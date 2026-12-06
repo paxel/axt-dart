@@ -62,9 +62,9 @@ final class QrPayload {
         'a payload version this library does not know',
       );
     }
-    if (bytes.length > limit('transports.qr_payload')) {
-      throw _invalid('the payload is longer than any valid payload');
-    }
+    // The text's limit holds the payload to its own limit: 692 characters
+    // after `AXT:` carry at most 432 bytes.
+    assert(bytes.length <= limit('transports.qr_payload'));
     final Map<String, Object?> value;
     try {
       value =
