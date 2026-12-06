@@ -143,13 +143,9 @@ Uint8List _set(List<List<int>> items) =>
 
 Uint8List _tagged(int tag, List<int> content) => _tlv(tag, content);
 
-Uint8List _integer(BigInt n) {
-  var bytes = n == BigInt.zero
-      ? [0]
-      : _unsigned(n, (n.bitLength + 7) ~/ 8).toList();
-  if (bytes.first & 0x80 != 0) bytes = [0, ...bytes];
-  return _tlv(0x02, bytes);
-}
+/// A DER INTEGER of [n], not negative: its bits and one sign bit, in the
+/// fewest bytes.
+Uint8List _integer(BigInt n) => _tlv(0x02, _unsigned(n, n.bitLength ~/ 8 + 1));
 
 Uint8List _bitString(List<int> bytes) => _tlv(0x03, [0, ...bytes]);
 
