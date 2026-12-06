@@ -466,8 +466,11 @@ final class LiveApp {
     if (repeat != null) {
       return Received(replies: await _answer(offerId, repeat.answers));
     }
-    // A repeat of an offer that waits for the user gets its answer then.
-    if (_waitingOffers.containsKey(offerId)) return Received();
+    // A repeat of an offer that waits for the user gets the answers made
+    // so far, and the rest when the user answers.
+    if (_waitingOffers[offerId] case final waiting?) {
+      return Received(replies: await _answer(offerId, _decided(waiting)));
+    }
     final types = body['types']! as List<Object?>;
     try {
       recordKey(offerId);
@@ -550,7 +553,12 @@ final class LiveApp {
     }
     if (waiting.isNotEmpty) {
       _waitingOffers[offerId] = answers;
-      return Received(waiting: (offerId: offerId, types: waiting));
+      // The types the app decides on its own are answered at once
+      // (section 12); the others when the user answers.
+      return Received(
+        waiting: (offerId: offerId, types: waiting),
+        replies: await _answer(offerId, _decided(answers)),
+      );
     }
     final done = answers.cast<String, String>();
     _peerOffers[offerId] = _PeerOffer(offerId, done);
@@ -582,8 +590,15 @@ final class LiveApp {
       );
     }
     _peerOffers[offerId] = _PeerOffer(offerId, answers);
-    return _answer(offerId, answers);
+    return _answer(offerId, {
+      for (final name in waiting.keys)
+        if (waiting[name] == null) name: answers[name]!,
+    });
   }
+
+  static Map<String, String> _decided(Map<String, String?> answers) => {
+    for (final MapEntry(:key, :value) in answers.entries) key: ?value,
+  };
 
   Future<List<Uint8List>> _answer(
     String offerId,

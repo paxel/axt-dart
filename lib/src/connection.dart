@@ -178,6 +178,32 @@ final class AxtConnection {
   final List<Uint8List> _held = [];
   final List<Uint8List> _chainRun = [];
   bool _announced = false;
+
+  /// Whether the app was told the other app's name.
+  bool _nameShown = false;
+
+  Timer? _manifestTimer;
+
+  /// Closes the connection unless the other app's valid `MANIFEST` comes
+  /// within `protocol.manifest_wait` (`spec/protocol.md`, section 12).
+  void _awaitManifest() {
+    _manifestTimer?.cancel();
+    _manifestTimer = Timer(
+      Duration(seconds: limit('protocol.manifest_wait')),
+      () => _queue = _queue.then((_) {
+        if (_nameShown) return null;
+        return _close('no manifest of the other app in time');
+      }),
+    );
+  }
+
+  void _showName(String? appName) {
+    if (appName != null) _manifestTimer?.cancel();
+    if (_nameShown) return;
+    _nameShown = appName != null;
+    _events.add(ManifestReceived(appName));
+  }
+
   late final _NodeRecords _records = _NodeRecords(_node, _handlers);
   late Uint8List _manifestBody;
 
@@ -270,6 +296,7 @@ final class AxtConnection {
     if (_joinTo case final member?) {
       await _sendJoin(member);
     } else if (!_joinWaits) {
+      _awaitManifest();
       await _sendStart();
     }
   }
@@ -443,6 +470,7 @@ final class AxtConnection {
   Future<void> _joined({bool wholeChain = false}) async {
     final first = _joinWaits;
     _joinWaits = false;
+    _awaitManifest();
     _accepted = true;
     if (first) {
       await _sendStart(wholeChain: wholeChain);
@@ -534,7 +562,7 @@ final class AxtConnection {
         return;
       }
       final manifest = await checkManifest(envelope.body, envelope.format);
-      _events.add(ManifestReceived(manifest['app_name']! as String));
+      _showName(manifest['app_name']! as String);
     } on AxtException {
       // A message that is not valid waits for the user like the others.
     }
@@ -556,7 +584,7 @@ final class AxtConnection {
       _local.send(reply);
     }
     if (!hadManifest && live.hasPeerManifest) {
-      _events.add(ManifestReceived(live.peerAppName));
+      _showName(live.peerAppName);
     }
     if (received.waiting case final waiting?) {
       _events.add(OfferWaiting(waiting.offerId, waiting.types));
@@ -710,6 +738,7 @@ final class AxtConnection {
   Future<void> _end(String reason) async {
     if (_ended) return;
     _ended = true;
+    _manifestTimer?.cancel();
     _node._connections.remove(this);
     _live?.closeConnection();
     _held.clear();

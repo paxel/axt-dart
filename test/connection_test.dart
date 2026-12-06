@@ -216,12 +216,65 @@ void main() {
       final offerId = await near.offer([(type: memo, count: 1)]);
       // The offer waits with the receiver until its user accepts the key.
       await far.acceptPeer();
-      expect((await next<OfferWaiting>(farEvents)).offerId, offerId);
+      final afterAccept = <ConnectionEvent>[];
+      while (await farEvents.moveNext()) {
+        afterAccept.add(farEvents.current);
+        if (farEvents.current is OfferWaiting) break;
+      }
+      expect((afterAccept.last as OfferWaiting).offerId, offerId);
+      // The name was told once, before the user decided.
+      expect(afterAccept.whereType<ManifestReceived>(), isEmpty);
       await far.close();
       await next<ConnectionEnded>(nearEvents);
       await listener.close();
     },
   );
+
+  test('the types the app decides on its own are answered at once', () async {
+    final sender = await app(a, 'Sender');
+    final receiver = await app(b, 'Receiver');
+    final (near, nearEvents, far, farEvents, listener) = await pair(
+      sender,
+      receiver,
+    );
+    await next<ManifestReceived>(nearEvents);
+    final note = TypeDescription.fromJson({
+      'name': 'note',
+      'doc': 'A note.',
+      'texts': <String, Object?>{},
+      'kind': {
+        'axt.ObjectField': {
+          'name': 'org.example.Note',
+          'version': 1,
+          'fields': [
+            {
+              'name': 'text',
+              'doc': 'The text.',
+              'texts': <String, Object?>{},
+              'required': true,
+              'kind': {'axt.StringField': <String, Object?>{}},
+            },
+          ],
+        },
+      },
+    });
+    final offerId = await near.offer([
+      (type: memo, count: 1),
+      (type: note, count: 2),
+    ]);
+    final first = await next<OfferAnswered>(nearEvents);
+    expect(first.offerId, offerId);
+    expect(first.accepted, isEmpty);
+    expect(first.declined, {'org.example.Note': 'DOES_NOT_FIT'});
+    final waiting = await next<OfferWaiting>(farEvents);
+    expect([for (final t in waiting.types) t.type.name], ['org.example.Memo']);
+    await far.answerOffer(offerId, {'org.example.Memo'});
+    final second = await next<OfferAnswered>(nearEvents);
+    expect(second.accepted, ['org.example.Memo']);
+    expect(second.declined, isEmpty);
+    await near.close();
+    await listener.close();
+  });
 
   test('two connections at once keep their transactions apart', () async {
     final receiver = await app(b, 'Receiver');
