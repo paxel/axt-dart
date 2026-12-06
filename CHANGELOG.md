@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [0.3.1]
 
 ### Fixed
+- `changeReceived` passes a list merged per element to the other devices of the set as the elements the user changed, so the sender's later changes to other elements still show there ([axtdrt-1042](https://github.com/paxel/axt-dart/issues/52)).
 - A live connection never resumes a TLS session, in either role ([axtdrt-1039](https://github.com/paxel/axt-dart/issues/49), [axtdrt-1044](https://github.com/paxel/axt-dart/issues/54)).
 
 ---

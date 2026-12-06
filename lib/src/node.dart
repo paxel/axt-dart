@@ -579,16 +579,30 @@ final class AxtNode {
     String sender,
     String id,
     Map<String, Object?> value,
-  ) => _ownerStep(sender, id, 'set', (layer) {
+  ) => _ownerStep(sender, id, 'set', (layer, owner) {
     final writer = parseTypeSchema(layer.schema!);
-    return {
-      for (final MapEntry(key: name, value: bytes) in layer.values.entries)
-        if (value.containsKey(name))
-          if (AvroCodec(writer: sync.fieldNamed(writer, name)!.schema)
-                  .encode(value[name])
-              case final given when !sync.sameBytes(given, bytes))
-            name: given,
-    };
+    final changed = <String, Uint8List>{};
+    for (final MapEntry(key: name, value: bytes) in layer.values.entries) {
+      if (!value.containsKey(name)) continue;
+      final given = AvroCodec(writer: sync.fieldNamed(writer, name)!.schema)
+          .encode(value[name]);
+      if (sync.elementMember(writer, name) == null) {
+        if (!sync.sameBytes(given, bytes)) changed[name] = given;
+        continue;
+      }
+      // A list merged per element goes as the parts that differ from the
+      // sender's (sync.md, section 25.6).
+      final theirs = sync.splitValue(writer, name, bytes);
+      final parts = sync.listChange(writer, name, given, {
+        for (final MapEntry(key: part, value: v) in theirs.entries)
+          part: sync.FieldState(v, Uint8List(8), 0, Uint8List(32)),
+        ...?owner?.fields,
+      });
+      for (final MapEntry(key: part, value: v) in parts.entries) {
+        if (!sync.sameBytes(theirs[part], v)) changed[part] = v;
+      }
+    }
+    return changed;
   });
 
   /// Reports that the app's user deleted the received record [id] of
@@ -597,7 +611,7 @@ final class AxtNode {
   ///
   /// Throws as [changeReceived].
   Future<void> deleteReceived(String sender, String id) =>
-      _ownerStep(sender, id, 'delete', (_) => const {});
+      _ownerStep(sender, id, 'delete', (_, _) => const {});
 
   Future<AxtListener> listen({
     required RecordHandlers handlers,

@@ -232,7 +232,8 @@ extension _SetSync on AxtNode {
     String sender,
     String id,
     String action,
-    Map<String, Uint8List> Function(SenderLayer layer) values,
+    Map<String, Uint8List> Function(SenderLayer layer, sync.SyncState? owner)
+    values,
   ) async {
     await _checkNotRemoved();
     final sent = await _transaction(
@@ -241,7 +242,7 @@ extension _SetSync on AxtNode {
         if (layer == null) {
           throw ArgumentError.value(id, 'id', 'no record of $sender');
         }
-        final given = values(layer);
+        final given = values(layer, device.ownerLayers[(sender, id)]);
         if (action == 'set' && given.isEmpty) return const [];
         return (await device.layerChange(sender, id, action, given)).$2;
       }),

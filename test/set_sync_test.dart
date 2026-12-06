@@ -13,7 +13,14 @@ import 'package:test/test.dart';
 import 'connection_test.dart' show App, loopback;
 import 'key_fixtures.dart';
 import 'node_test.dart'
-    show MemoryStore, manifest, memo, note, recordTarget, relation;
+    show
+        MemoryStore,
+        manifest,
+        manifestOfNotes,
+        memo,
+        note,
+        recordTarget,
+        relation;
 
 const Duration _wait = Duration(seconds: 20);
 
@@ -676,8 +683,10 @@ void main() {
   Future<List<({String id, int version, Outcome outcome})>> sendLive(
     App other,
     App app,
-    List<OutgoingRecord> records,
-  ) async {
+    List<OutgoingRecord> records, {
+    TypeDescription? type,
+  }) async {
+    type ??= memo;
     final listener = await app.node.listen(
       handlers: app.handlers,
       address: loopback,
@@ -705,9 +714,9 @@ void main() {
 
     await next<ManifestReceived>(nearEvents);
     await next<PeerConnected>(farEvents);
-    final offerId = await near.offer([(type: memo, count: records.length)]);
+    final offerId = await near.offer([(type: type, count: records.length)]);
     await next<OfferWaiting>(farEvents);
-    await far.answerOffer(offerId, {'org.example.Memo'});
+    await far.answerOffer(offerId, {type.name});
     await next<OfferAnswered>(nearEvents);
     await near.send(records);
     final acks = await next<RecordsAcknowledged>(nearEvents);
@@ -1019,5 +1028,50 @@ void main() {
     });
     await near.close();
     await ended;
+  });
+
+  test('an owner\'s change to a list merged per element goes as the parts '
+      'that differ', () async {
+    Future<App> notes(TestKey key) async {
+      final store = MemoryStore();
+      return App(
+        await AxtNode.open(
+          store: store,
+          signingSeed: key.seed,
+          manifest: manifestOfNotes('Notes'),
+          readers: [note],
+        ),
+        store,
+      );
+    }
+
+    final app = await notes(a);
+    final other = await notes(c);
+    final id = newRecordId();
+    final target = recordTarget(newRecordId(), null);
+    final r1 = newRecordId();
+    final r2 = newRecordId();
+    await sendLive(other, app, [
+      OutgoingRecord(id, note, {
+        'text': 't',
+        'links': [relation(r1, target), relation(r2, target)],
+      }, withLinks: true),
+    ], type: note);
+    await app.node.changeReceived(c.hex, id, {
+      'text': 't',
+      'links': [
+        {...relation(r1, target), 'note': 'mine'},
+      ],
+    });
+    final snapshot =
+        jsonDecode(utf8.decode(app.store.data['set']!)) as Map<String, Object?>;
+    final layer = (snapshot['layers']! as List).single as List;
+    final fields = [
+      for (final f in ((layer[1] as Map)['state'] as Map)['fields'] as List)
+        (f as List).first as String,
+    ];
+    // The order, the changed relation and the removed one, each a part of
+    // its own.
+    expect(fields.toSet(), {'links', 'links/$r1', 'links/$r2'});
   });
 }
