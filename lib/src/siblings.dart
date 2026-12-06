@@ -1625,6 +1625,31 @@ final class SetDevice {
     }
   }
 
+  /// Takes a state stamp above the version to pass of each record that
+  /// keeps one, once the device has merged with its siblings (section
+  /// 5.3); gives what it sends them.
+  Future<List<Uint8List>> passVersions() async {
+    for (final MapEntry(:key, value: held) in records.entries) {
+      final toPass = held.toPass;
+      if (toPass == null) continue;
+      final done = passVersion(
+        stateStamp: held.state.stateStamp ?? 0,
+        toPass: toPass,
+        maySend: !heldBack(held),
+        nowMs: _clock.nowMs,
+        highest: highest,
+        r: _draw(),
+      );
+      highest = done.highest;
+      held.toPass = done.toPass;
+      if (done.resend case final stamp?) {
+        held.state = held.state.withStateStamp(stamp);
+        _dueFor((serial: 0, key: key), partsOf(held.state));
+      }
+    }
+    return _sendDue();
+  }
+
   // --- requests (section 11.3) ---
 
   Future<List<Uint8List>> _ask(String sibling) async {

@@ -902,4 +902,52 @@ void main() {
     await oneEnded;
     await twoEnded;
   });
+
+  test('a STALE of another app gives a device of a set a version above the '
+      'other app\'s once it merged with its sibling', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    final other = await open(c, 'Other');
+    await join(first, second);
+    final id = newRecordId();
+    await first.node.create(id, memo, {'text': 'one', 'note': ''});
+    final backup = MemoryStore()..data.addAll(first.store.data);
+    await first.node.change(id, {'text': 'two', 'note': ''});
+    await sendLive(first, other, [
+      OutgoingRecord(id, memo, const {'text': 'two', 'note': ''}),
+    ]);
+
+    final restored = await open(a, 'Notes', backup);
+    Future<Outcome> send() async => (await sendLive(restored, other, [
+      OutgoingRecord(id, memo, const {'text': 'one', 'note': ''}),
+    ])).single.outcome;
+    expect(await send(), Outcome.stale);
+    // Without its sibling, the device keeps the version to pass.
+    expect(await send(), Outcome.stale);
+    final (near, _, _, ended) = await connect(restored, second);
+    await until(() => second.data.containsKey(id));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await near.close();
+    await ended;
+    expect(await send(), Outcome.applied);
+  });
+
+  test('a deletion another app sends to one device reaches the other '
+      'device of the set', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    final other = await open(c, 'Other');
+    await join(first, second);
+    final id = newRecordId();
+    await sendLive(other, first, [
+      OutgoingRecord(id, memo, {'text': 'gone soon', 'note': ''}),
+    ]);
+    await sendLive(other, first, [OutgoingRecord.deleted(id)]);
+    final (near, _, _, ended) = await connect(first, second);
+    await until(() => second.changes.length == 2);
+    expect(second.changes.last.kind, RecordChangeKind.deleted);
+    expect(second.data[id], isNull);
+    await near.close();
+    await ended;
+  });
 }

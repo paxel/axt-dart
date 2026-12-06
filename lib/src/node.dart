@@ -917,6 +917,20 @@ final class AxtNode {
       current: current,
       policy: _policy,
     );
+    for (final result in results) {
+      final applied = result.applied;
+      if (applied == null) continue;
+      final id = recordKey(result.id);
+      await _keepRecord(
+        sender,
+        id,
+        ids[id]!,
+        applied,
+        before[id],
+        _decodedSchema(file, applied),
+        onRecord,
+      );
+    }
     // What the app took from the file goes on to its siblings (sync.md,
     // section 24.2).
     for (final message in file.chain) {
@@ -935,20 +949,6 @@ final class AxtNode {
                 .schemaText
           : null;
       forwards.addAll(await _takeOfOther(message.bytes, text, file: true));
-    }
-    for (final result in results) {
-      final applied = result.applied;
-      if (applied == null) continue;
-      final id = recordKey(result.id);
-      await _keepRecord(
-        sender,
-        id,
-        ids[id]!,
-        applied,
-        before[id],
-        _decodedSchema(file, applied),
-        onRecord,
-      );
     }
     return FileResult(true, results, removedFromSet: removed);
   });

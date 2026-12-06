@@ -394,9 +394,12 @@ final class AxtConnection {
         live.receiver = receiver;
         received = await live.receiveChain(rest);
         await node._saveSenders(receiver);
+        _peerChain.addAll(rest);
+        await _chainToSet();
       }
       return (own, received);
     });
+    _sendForwards();
     if (own.removed) {
       node._endForRemoval();
       return;
@@ -405,6 +408,39 @@ final class AxtConnection {
     if (received?.close ?? false) {
       await _close('the other app is a removed key');
     }
+  }
+
+  /// The additions and removals of other apps that this connection
+  /// brought and the app's set device has not taken yet.
+  final List<Uint8List> _peerChain = [];
+
+  /// Passes the chain messages of [_peerChain] whose signers are known
+  /// senders to the set device, once the other app's key is accepted, and
+  /// sends what it forwards after the commit (`spec/sync.md`, section
+  /// 20.1). Runs in the caller's transaction.
+  Future<void> _chainToSet() async {
+    if (!_accepted) return;
+    final node = _node;
+    final receiver = await node._receiver();
+    final taken = [
+      for (final message in _peerChain)
+        if (receiver.stateOf(_hex(decodeMessage(message).sender)) !=
+            KeyState.unknown)
+          message,
+    ];
+    _peerChain.clear();
+    for (final message in taken) {
+      _forwards.addAll(await node._takeOfOther(message, null));
+    }
+  }
+
+  /// What the set device forwards once the transaction that made it ends.
+  final List<_ToSibling> _forwards = [];
+
+  /// Sends what the set device forwards.
+  void _sendForwards() {
+    _node._toSiblings(List.of(_forwards));
+    _forwards.clear();
   }
 
   /// Tells the app who the other app is, after its chain; gives whether
@@ -604,17 +640,19 @@ final class AxtConnection {
       ];
       // What the app took from the other app goes on to its siblings
       // (sync.md, sections 17.2 and 20.3).
-      final kind = decodeMessage(message).kind;
-      final taken = switch (kind) {
-        Kind.manifest => live.hasPeerManifest,
-        Kind.deviceAdd || Kind.deviceRemove => true,
-        Kind.data || Kind.delete || Kind.withdraw => received.outcome != null,
-        _ => false,
-      };
+      final envelope = decodeMessage(message);
+      final kind = envelope.kind;
+      final taken =
+          receiver.stateOf(_hex(envelope.sender)) == KeyState.current &&
+          switch (kind) {
+            Kind.manifest => live.hasPeerManifest,
+            Kind.data ||
+            Kind.delete ||
+            Kind.withdraw => received.outcome != null,
+            _ => false,
+          };
       if (!taken) return (received, forwards);
-      final text = kind == Kind.data
-          ? live.writerText(decodeMessage(message).body)
-          : null;
+      final text = kind == Kind.data ? live.writerText(envelope.body) : null;
       forwards.addAll(await node._takeOfOther(message, text));
       return (received, forwards);
     });
@@ -701,6 +739,9 @@ final class AxtConnection {
         if (begins && !added.contains(peer)) {
           sent.addAll(await device.reconnect(peer));
         }
+        // Merged with the sibling: a version to pass gets a stamp above it
+        // (sync.md, section 5.3).
+        sent.addAll(await device.passVersions());
         await node._tellApp(device, before, _handlers.onRecord);
         await node._tellOwnerChanges(device, layers, _handlers.onRecord);
         return sent;
@@ -728,8 +769,10 @@ final class AxtConnection {
         receiver.senders.add(KnownSender(key, current: {key}));
       }
       await node._saveSenders(receiver);
+      _accepted = true;
+      await _chainToSet();
     });
-    _accepted = true;
+    _sendForwards();
     final held = List.of(_held);
     _held.clear();
     for (final message in held) {
