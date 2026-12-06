@@ -6,6 +6,8 @@ import 'package:axt_protocol/axt_protocol.dart';
 import 'package:axt_protocol/src/conformance_adapter.dart' show answer;
 import 'package:test/test.dart';
 
+import 'key_fixtures.dart';
+
 Uint8List unhex(String text) => Uint8List.fromList([
   for (var i = 0; i < text.length; i += 2)
     int.parse(text.substring(i, i + 2), radix: 16),
@@ -92,5 +94,17 @@ void main() {
         ),
       );
     }
+  });
+
+  test('a payload with a relay goes through its text and back', () async {
+    final signing = await TestKey.named('qr relay');
+    final payload = QrPayload(
+      signingKey: signing.public,
+      encryptionKey: Uint8List(32)..[0] = 9,
+      relay: QrRelay('https://relay.example/', Uint8List(32)..[0] = 1),
+    );
+    final back = await QrPayload.parse(await payload.text());
+    expect(back.relay!.url, 'https://relay.example/');
+    expect(back.relay!.mailbox, payload.relay!.mailbox);
   });
 }
