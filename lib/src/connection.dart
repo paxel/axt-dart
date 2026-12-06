@@ -634,6 +634,11 @@ final class AxtConnection {
       _records.sender = receiver.currentSenderOf(_hex(_peer!))?.name ?? '';
       final received = await live.receive(message);
       await node._saveSenders(receiver);
+      // Later acknowledgements owed to the app go after its MANIFEST
+      // (sync.md, section 22.3).
+      if (!hadManifest && live.hasPeerManifest) {
+        live.owe(await node._laterAcksFor(_records.sender));
+      }
       final forwards = [
         for (final (:id, :receiverVersion) in received.stale)
           ...await node._staleOf(id, receiverVersion),

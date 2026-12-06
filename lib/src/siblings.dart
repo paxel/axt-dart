@@ -1160,6 +1160,14 @@ final class SetDevice {
   /// answers other apps itself sends its own.
   void dropAppAcks() => _appAcks = {};
 
+  /// Takes the acknowledgements the device owes other apps, by the key that
+  /// sent the message: the later ones of section 22.3 among them.
+  Map<String, List<Map<String, Object?>>> takeAppAcks() {
+    final acks = _appAcks;
+    _appAcks = {};
+    return acks;
+  }
+
   OtherSender? _senderOf(String key) {
     final known = _book.senderOf(key);
     return known == null ? null : _senders[known.serial];

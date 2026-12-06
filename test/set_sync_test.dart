@@ -1075,6 +1075,42 @@ void main() {
     expect(fields.toSet(), {'links', 'links/$r1', 'links/$r2'});
   });
 
+  test('a delete kept for the owner is acknowledged APPLIED in the next '
+      'connection once the owner gives the record up', () async {
+    final first = await open(a, 'Notes');
+    final other = await open(c, 'Other');
+    final id = newRecordId();
+    const sent = {'text': 'from c', 'note': ''};
+    await sendLive(other, first, [OutgoingRecord(id, memo, sent)]);
+    // The user changes the record in the app, and the app reports it.
+    first.data[id] = {...sent, 'note': 'mine'};
+    await first.node.changeReceived(c.hex, id, {...sent, 'note': 'mine'});
+    final kept = await sendLive(other, first, [OutgoingRecord.deleted(id)]);
+    expect(kept.single.outcome, Outcome.kept);
+    await first.node.giveUpReceived(c.hex, id);
+
+    final listener = await other.node.listen(
+      handlers: other.handlers,
+      address: loopback,
+    );
+    final accepted = listener.connections.first;
+    final near = await first.node.connect(
+      addresses: [loopback],
+      port: listener.port,
+      handlers: first.handlers,
+      expectedKey: other.node.publicKey,
+    );
+    final far = await accepted;
+    final later = await far.events
+        .firstWhere((e) => e is RecordsAcknowledged)
+        .timeout(_wait);
+    await near.close();
+    await listener.close();
+    expect((later as RecordsAcknowledged).records, [
+      (id: id, version: kept.single.version, outcome: Outcome.applied),
+    ]);
+  });
+
   test('the owner\'s discard, take back, keep and give up reach the other '
       'device of the set', () async {
     final first = await open(a, 'Notes');
