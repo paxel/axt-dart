@@ -267,6 +267,7 @@ final class AxtNode {
     this.publicKey,
     this._manifest,
     this._readers,
+    this._readerTypes,
     this._policy,
     this._clock,
   );
@@ -292,6 +293,7 @@ final class AxtNode {
       publicKey,
       manifest,
       {for (final type in readers) type.name: type.schemaText},
+      {for (final type in readers) type.fingerprint: type},
       policy,
       clock ?? DateTime.now,
     );
@@ -305,6 +307,9 @@ final class AxtNode {
 
   final Map<String, Object?> _manifest;
   final Map<String, String> _readers;
+
+  /// The [_readers] by the fingerprints of their schemas.
+  final Map<int, TypeDescription> _readerTypes;
   final RecordPolicy _policy;
   final DateTime Function() _clock;
 
@@ -442,6 +447,15 @@ final class AxtNode {
       ]);
     }
     final sender = receiver.currentSenderOf(key)!.name;
+    // Kept for the extensions of these types that go on with the app's own
+    // records (fields.md, section 12.2).
+    for (final type in file.schemas.values) {
+      if (_readerTypes.containsKey(type.fingerprint)) continue;
+      await _store.write(
+        _descriptionKey(type.fingerprint),
+        utf8.encode(jsonEncode(type.toJson())),
+      );
+    }
     final held = <String, HeldRecord>{};
     final current = <String, Map<String, Object?>?>{};
     final ids = <String, String>{};
@@ -512,6 +526,46 @@ final class AxtNode {
     }
     return FileResult(true, results);
   });
+
+  static String _descriptionKey(int fingerprint) =>
+      'description/${fingerprint.toUnsigned(64).toRadixString(16).padLeft(16, '0')}';
+
+  /// Adds to [schemas] the types of the extensions in [value], a record of
+  /// [schema], whose descriptions the app knows as readers or the library
+  /// kept from received files: each found by the fingerprint in the
+  /// extension's `data`, and only where its full name is the extension's
+  /// name (fields.md, section 12.2). An extension of a type not found goes
+  /// without its description.
+  Future<void> _addExtensionTypes(
+    Schema schema,
+    Map<String, Object?> value,
+    Map<int, TypeDescription> schemas,
+  ) async {
+    for (final MapEntry(key: list, value: key) in elementListsOf(
+      schema,
+    ).entries) {
+      if (key != ElementKey.name) continue;
+      for (final element in value[list]! as List<Object?>) {
+        final extension = element! as Map<String, Object?>;
+        final int fingerprint;
+        try {
+          fingerprint = SingleObjectHeader.parse(
+            extension['data']! as Uint8List,
+          ).fingerprint;
+        } on DecodeException {
+          continue;
+        }
+        if (schemas.containsKey(fingerprint)) continue;
+        var type = _readerTypes[fingerprint];
+        if (type == null) {
+          final kept = await _store.read(_descriptionKey(fingerprint));
+          if (kept == null) continue;
+          type = TypeDescription.fromJson(jsonDecode(utf8.decode(kept)));
+        }
+        if (type.name == extension['name']) schemas[fingerprint] = type;
+      }
+    }
+  }
 
   /// What happened to a record that was [before] in the receiver, as the
   /// app sees it.
@@ -799,6 +853,11 @@ final class AxtNode {
           key,
           _encode({'kind': 'WITHDRAW', 'id': sent['id']}),
         );
+      }
+    }
+    for (final record in shared) {
+      if (record.value case final value? when record.type != null) {
+        await _addExtensionTypes(record.type!.schema, value, schemas);
       }
     }
     final schemasText = schemas.isEmpty
