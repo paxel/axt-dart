@@ -4,6 +4,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 
 import 'package:avro/avro.dart';
@@ -801,14 +802,18 @@ Future<Map<String, Object?>> siblingsOp(
   Map<String, Object?> input,
   BytesOf bytes,
 ) async {
-  final device = await _deviceOf(
-    input['device']! as Map<String, Object?>,
-    bytes,
-  );
-  return {
-    'steps': [
-      for (final step in input['steps']! as List<Object?>)
-        await _play(device, step! as Map<String, Object?>, bytes),
-    ],
-  };
+  final v = input['device']! as Map<String, Object?>;
+  var device = await _deviceOf(v, bytes);
+  // With AXT_SNAPSHOT_EVERY_STEP=1 the device is rebuilt from its snapshot
+  // before each step, which shows that the snapshot keeps its whole state.
+  final everyStep = Platform.environment['AXT_SNAPSHOT_EVERY_STEP'] == '1';
+  final seed = unhex(v['seed']! as String);
+  final steps = <Map<String, Object?>>[];
+  for (final step in input['steps']! as List<Object?>) {
+    if (everyStep) {
+      device = await SetDevice.fromSnapshot(seed, device.snapshot());
+    }
+    steps.add(await _play(device, step! as Map<String, Object?>, bytes));
+  }
+  return {'steps': steps};
 }

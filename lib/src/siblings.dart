@@ -14,7 +14,7 @@ import 'dart:typed_data';
 import 'package:avro/avro.dart';
 import 'package:crypto/crypto.dart' as crypto;
 
-import 'bricks.dart' show Description;
+import 'bricks.dart' show Description, decodeDescription, encodeDescription;
 import 'device_sets.dart' show DeviceChange;
 import 'ed25519.dart' as ed25519;
 import 'envelope.dart';
@@ -563,6 +563,354 @@ final class SetDevice {
       descriptions: byFp,
       knownSchemas: knownSchemas,
     );
+  }
+
+  /// The whole state of the device as bytes, from which [fromSnapshot]
+  /// rebuilds an equal device: everything it holds except its signing key,
+  /// the clock and random parts of the next step, and its parsed schemas.
+  ///
+  /// The bytes are UTF-8 JSON with bytes as hexadecimal text; maps, sets
+  /// and lists keep their order, so a device rebuilt from them takes the
+  /// same steps and gives the same snapshot.
+  Uint8List snapshot() => utf8.encode(
+    jsonEncode(<String, Object?>{
+      'format': 1,
+      'siblings': siblings,
+      'removed': [...removed],
+      'gone': [..._gone],
+      'relay': [..._relay],
+      'book': {
+        'refused': _book.refused,
+        'senders': [
+          for (final s in _book.senders) [s.serial, s.current, s.removed],
+        ],
+      },
+      'others': _others,
+      'offer_ids': offerIds,
+      'request_ids': requestIds,
+      'forward_ids': forwardIds,
+      'on_delete': onDelete.name,
+      'on_withdraw': onWithdraw.name,
+      'known_schemas': knownSchemas,
+      'highest': highest,
+      'day': day,
+      'schemas': _schemas,
+      'descriptions': {
+        for (final e in _descriptions.entries)
+          e.key: _hex(encodeDescription(e.value)),
+      },
+      'records': {
+        for (final e in records.entries) e.key: _setRecordJson(e.value),
+      },
+      'ids': _ids,
+      'kept': [
+        for (final e in _kept.entries)
+          [e.key.$1, _refJson(e.key.$2), _siblingRecordJson(e.value)],
+      ],
+      'senders': [for (final s in _senders.values) _otherSenderJson(s)],
+      'serial': _serial,
+      'layers': [
+        for (final e in _layers.entries)
+          [_refJson(e.key), _setRecordJson(e.value)],
+      ],
+      'forgotten': [
+        for (final f in _forgotten) [f.origin, f.current, f.removed],
+      ],
+      'intro_waits': [..._introWaits],
+      'later': [
+        for (final e in _later.entries)
+          [
+            _refJson(e.key),
+            e.value.signer,
+            e.value.id,
+            e.value.version,
+            e.value.kind.name,
+          ],
+      ],
+      'early': [
+        for (final e in _early)
+          [_hex(e.raw), e.signer, e.device, e.add, e.sibling],
+      ],
+      'offered': _offered,
+      'accepted': _setsJson(_accepted),
+      'declined': _setsJson(_declined),
+      'pending': {
+        for (final e in _pending.entries)
+          e.key: {
+            for (final p in e.value.entries) p.key: [p.value.$1, p.value.$2],
+          },
+      },
+      'sent': {
+        for (final e in _sent.entries)
+          e.key: [
+            for (final s in e.value.entries)
+              [
+                s.key.$1,
+                s.key.$2,
+                [for (final p in s.value.$1) _partJson(p)],
+                s.value.$2,
+                _refJson(s.value.$3),
+              ],
+          ],
+      },
+      'acks': _acks,
+      'requests': {
+        for (final e in _requests.entries) e.key: [e.value.$1, e.value.$2],
+      },
+      'asked': _asked,
+      'answered': _answered,
+      'restored': _restored,
+      'acted': _acted,
+      'answering': _answering,
+      'left': {
+        for (final e in _left.entries)
+          e.key: [for (final r in e.value) _refJson(r)],
+      },
+      'manifests': {
+        for (final e in manifests.entries)
+          e.key: [e.value.$1, _hex(e.value.$2)],
+      },
+      'passed': passed,
+      'passing': [
+        for (final (to, m) in _passing) [to, _hex(m)],
+      ],
+      'fdelivered': _setsJson(_fdelivered),
+      'forwards': {
+        for (final e in _forwards.entries)
+          e.key: {
+            for (final f in e.value.entries)
+              f.key: [f.value.hash, f.value.day, f.value.id, f.value.serial],
+          },
+      },
+      'fsettled': _setsJson(_fsettled),
+      'fgone': _setsJson(_fgone),
+      'fanswer': _fanswer,
+      'fremovals': _setsJson(_fremovals),
+      'facked': _setsJson(_facked),
+      'frefused': _setsJson(_frefused),
+      'fretried': _setsJson(_fretried),
+      'after_acks': [
+        for (final (a, b) in _afterAcks) [a, b],
+      ],
+      'app_acks': _appAcks,
+      'shares': {
+        for (final e in _shares.entries) e.key: [...e.value],
+      },
+      'answers': [
+        for (final e in _answers.entries) [e.key.$1, e.key.$2, e.value],
+      ],
+      'stopped': [
+        for (final (serial, id) in _stopped) [serial, id],
+      ],
+      'answered_records': [
+        for (final e in _answeredRecords.entries)
+          [e.key.$1, e.key.$2, e.value.id, e.value.version],
+      ],
+      'offer_texts': [
+        for (final e in _offerTexts.entries) [e.key.$1, e.key.$2, e.value],
+      ],
+    }),
+  );
+
+  /// The device with the signing key [seed] whose state [snapshot] gave.
+  static Future<SetDevice> fromSnapshot(
+    Uint8List seed,
+    Uint8List snapshot,
+  ) async {
+    final v = jsonDecode(utf8.decode(snapshot)) as Map<String, Object?>;
+    if (v['format'] != 1) throw const FormatException('not a snapshot');
+    final key = await ed25519.publicKeyOf(seed);
+    final book = v['book']! as Map<String, Object?>;
+    final device = SetDevice._(
+      seed,
+      key,
+      _hex(key),
+      const [],
+      highest: v['highest']! as int,
+      removed: _stringsOf(v['removed']),
+      others: const [],
+      gone: _stringsOf(v['gone']),
+      refused: const [],
+      relay: _stringsOf(v['relay']),
+      offerIds: _stringsOf(v['offer_ids']),
+      requestIds: _stringsOf(v['request_ids']),
+      forwardIds: _stringsOf(v['forward_ids']),
+      onDelete: OnDelete.values.byName(v['on_delete']! as String),
+      onWithdraw: OnDelete.values.byName(v['on_withdraw']! as String),
+      schemas: _textsOf(v['schemas']),
+      descriptions: {
+        for (final e in _entries(v['descriptions']))
+          e.key: decodeDescription(_unhex(e.value! as String)),
+      },
+      knownSchemas: _textsOf(v['known_schemas']),
+    );
+    device
+      ..siblings.addAll(_stringsOf(v['siblings']))
+      .._others.addAll(_stringsOf(v['others']))
+      .._book = (_Book(_stringsOf(book['refused']))
+        ..senders.addAll([
+          for (final s
+              in (book['senders']! as List<Object?>).cast<List<Object?>>())
+            _BookSender(s[0]! as int, _stringsOf(s[1]), _stringsOf(s[2])),
+        ]))
+      ..day = v['day']! as int
+      .._serial = v['serial']! as int
+      .._asked = v['asked'] as int?
+      .._answered = v['answered']! as bool
+      .._restored = v['restored']! as bool
+      .._passing = [
+        for (final p in (v['passing']! as List<Object?>).cast<List<Object?>>())
+          (p[0]! as String, _unhex(p[1]! as String)),
+      ]
+      .._afterAcks = [
+        for (final p
+            in (v['after_acks']! as List<Object?>).cast<List<Object?>>())
+          (p[0]! as String, p[1]! as String),
+      ]
+      .._appAcks = _acksOf(v['app_acks']);
+    for (final e in _entries(v['records'])) {
+      device.records[e.key] = _setRecordOf(e.value);
+    }
+    device._ids.addAll(_textsOf(v['ids']));
+    for (final k in v['kept']! as List<Object?>) {
+      final l = k! as List<Object?>;
+      device._kept[(l[0]! as String, _refOf(l[1]))] = _siblingRecordOf(l[2]);
+    }
+    for (final s in v['senders']! as List<Object?>) {
+      final sender = _otherSenderOf(s);
+      device._senders[sender.serial] = sender;
+    }
+    for (final l in v['layers']! as List<Object?>) {
+      final e = l! as List<Object?>;
+      device._layers[_refOf(e[0])] = _setRecordOf(e[1]);
+    }
+    for (final f in v['forgotten']! as List<Object?>) {
+      final l = f! as List<Object?>;
+      device._forgotten.add((
+        origin: l[0]! as String,
+        current: _stringsOf(l[1]),
+        removed: _stringsOf(l[2]),
+      ));
+    }
+    device._introWaits.addAll([
+      for (final w in v['intro_waits']! as List<Object?>) w! as int,
+    ]);
+    for (final e in v['later']! as List<Object?>) {
+      final l = e! as List<Object?>;
+      device._later[_refOf(l[0])] = (
+        signer: l[1]! as String,
+        id: l[2]! as String,
+        version: l[3]! as int,
+        kind: Kind.values.byName(l[4]! as String),
+      );
+    }
+    for (final e in v['early']! as List<Object?>) {
+      final l = e! as List<Object?>;
+      device._early.add((
+        raw: _unhex(l[0]! as String),
+        signer: l[1]! as String,
+        device: l[2]! as String,
+        add: l[3]! as bool,
+        sibling: l[4] as String?,
+      ));
+    }
+    for (final e in _entries(v['offered'])) {
+      device._offered[e.key] = _textsOf(e.value);
+    }
+    device._accepted.addAll(_setsOf(v['accepted']));
+    device._declined.addAll(_setsOf(v['declined']));
+    for (final e in _entries(v['pending'])) {
+      device._pending[e.key] = {
+        for (final p in _entries(e.value))
+          p.key: (
+            (p.value! as List<Object?>)[0]! as String,
+            (p.value! as List<Object?>)[1]! as String,
+          ),
+      };
+    }
+    for (final e in _entries(v['sent'])) {
+      device._sent[e.key] = {
+        for (final s in e.value! as List<Object?>)
+          for (final l in [s! as List<Object?>])
+            (l[0]! as String, l[1]! as int): (
+              {for (final p in l[2]! as List<Object?>) _partOf(p)},
+              l[3]! as int,
+              _refOf(l[4]),
+            ),
+      };
+    }
+    device._acks.addAll(_acksOf(v['acks']));
+    for (final e in _entries(v['requests'])) {
+      final l = e.value! as List<Object?>;
+      device._requests[e.key] = (l[0]! as String, l[1]! as int);
+    }
+    for (final e in _entries(v['acted'])) {
+      device._acted[e.key] = _textsOf(e.value);
+    }
+    for (final e in _entries(v['answering'])) {
+      device._answering[e.key] = _textsOf(e.value);
+    }
+    for (final e in _entries(v['left'])) {
+      device._left[e.key] = {
+        for (final r in e.value! as List<Object?>) _refOf(r),
+      };
+    }
+    for (final e in _entries(v['manifests'])) {
+      final l = e.value! as List<Object?>;
+      device.manifests[e.key] = (l[0]! as int, _unhex(l[1]! as String));
+    }
+    for (final e in _entries(v['passed'])) {
+      device.passed[e.key] = {
+        for (final p in _entries(e.value)) p.key: p.value! as int,
+      };
+    }
+    device._fdelivered.addAll(_setsOf(v['fdelivered']));
+    for (final e in _entries(v['forwards'])) {
+      device._forwards[e.key] = {
+        for (final f in _entries(e.value))
+          for (final l in [f.value! as List<Object?>])
+            f.key: (
+              hash: l[0]! as String,
+              day: l[1]! as int,
+              id: l[2]! as String,
+              serial: l[3]! as int,
+            ),
+      };
+    }
+    device._fsettled.addAll(_setsOf(v['fsettled']));
+    device._fgone.addAll(_setsOf(v['fgone']));
+    for (final e in _entries(v['fanswer'])) {
+      device._fanswer[e.key] = e.value! as bool;
+    }
+    device._fremovals.addAll(_setsOf(v['fremovals']));
+    device._facked.addAll(_setsOf(v['facked']));
+    device._frefused.addAll(_setsOf(v['frefused']));
+    device._fretried.addAll(_setsOf(v['fretried']));
+    for (final e in _entries(v['shares'])) {
+      device._shares[e.key] = {
+        for (final s in e.value! as List<Object?>) s! as int,
+      };
+    }
+    for (final a in v['answers']! as List<Object?>) {
+      final l = a! as List<Object?>;
+      device._answers[(l[0]! as int, l[1]! as String)] = l[2]! as String;
+    }
+    for (final s in v['stopped']! as List<Object?>) {
+      final l = s! as List<Object?>;
+      device._stopped.add((l[0]! as int, l[1] as String?));
+    }
+    for (final a in v['answered_records']! as List<Object?>) {
+      final l = a! as List<Object?>;
+      device._answeredRecords[(l[0]! as int, l[1]! as String)] = RecordRef(
+        l[2]! as String,
+        l[3]! as int,
+      );
+    }
+    for (final t in v['offer_texts']! as List<Object?>) {
+      final l = t! as List<Object?>;
+      device._offerTexts[(l[0]! as String, l[1]! as String)] = l[2]! as String;
+    }
+    return device;
   }
 
   final Uint8List _seed;
@@ -4062,4 +4410,288 @@ final class _PartType {
     if (branch != 1) throw const FormatException('no branch of the union');
     return AvroCodec(writer: schema).decode(Uint8List.sublistView(bytes, at));
   }
+}
+
+// --- the codec of a snapshot (SetDevice.snapshot) ---
+
+Iterable<MapEntry<String, Object?>> _entries(Object? json) =>
+    (json! as Map<String, Object?>).entries;
+
+List<String> _stringsOf(Object? json) => [
+  for (final s in json! as List<Object?>) s! as String,
+];
+
+Map<String, String> _textsOf(Object? json) => {
+  for (final e in _entries(json)) e.key: e.value! as String,
+};
+
+Map<String, List<String>> _setsJson(Map<String, Set<String>> sets) => {
+  for (final e in sets.entries) e.key: [...e.value],
+};
+
+Map<String, Set<String>> _setsOf(Object? json) => {
+  for (final e in _entries(json)) e.key: {..._stringsOf(e.value)},
+};
+
+/// The acknowledgement entries kept for each sibling or app, with the types
+/// the encoder of an `ACK` expects.
+Map<String, List<Map<String, Object?>>> _acksOf(Object? json) => {
+  for (final e in _entries(json))
+    e.key: [
+      for (final entry in e.value! as List<Object?>)
+        {
+          for (final f in _entries(entry))
+            f.key: f.value is List ? _stringsOf(f.value) : f.value,
+        },
+    ],
+};
+
+List<Object?> _refJson(Ref ref) => [ref.serial, ref.key];
+
+Ref _refOf(Object? json) {
+  final l = json! as List<Object?>;
+  return (serial: l[0]! as int, key: l[1]! as String);
+}
+
+String? _hexOrNull(Uint8List? bytes) => bytes == null ? null : _hex(bytes);
+
+Uint8List? _unhexOrNull(Object? json) =>
+    json == null ? null : _unhex(json as String);
+
+List<Object?> _fieldJson(FieldState f) => [
+  _hexOrNull(f.value),
+  _hex(f.schema),
+  f.stamp,
+  _hex(f.device),
+];
+
+FieldState _fieldOf(Object? json) {
+  final l = json! as List<Object?>;
+  return FieldState(
+    _unhexOrNull(l[0]),
+    _unhex(l[1]! as String),
+    l[2]! as int,
+    _unhex(l[3]! as String),
+  );
+}
+
+List<Object?>? _removalJson(Removal? r) =>
+    r == null ? null : [r.stamp, _hex(r.device), r.stands];
+
+Removal? _removalOf(Object? json) {
+  if (json == null) return null;
+  final l = json as List<Object?>;
+  return Removal(l[0]! as int, _unhex(l[1]! as String), stands: l[2]! as bool);
+}
+
+List<Object?>? _keepJson(Keep? k) =>
+    k == null ? null : [k.stamp, _hex(k.device), k.version, k.givenUp];
+
+Keep? _keepOf(Object? json) {
+  if (json == null) return null;
+  final l = json as List<Object?>;
+  return Keep(
+    l[0]! as int,
+    _unhex(l[1]! as String),
+    l[2]! as int,
+    givenUp: l[3]! as bool,
+  );
+}
+
+Map<String, Object?> _stateJson(SyncState s) => {
+  'fields': [
+    for (final e in s.fields.entries) [e.key, _fieldJson(e.value)],
+  ],
+  'removal': _removalJson(s.removal),
+  'state_stamp': s.stateStamp,
+  'keep': _keepJson(s.keep),
+};
+
+SyncState _stateOf(Object? json) {
+  final v = json! as Map<String, Object?>;
+  return SyncState(
+    {
+      for (final f in (v['fields']! as List<Object?>).cast<List<Object?>>())
+        f[0]! as String: _fieldOf(f[1]),
+    },
+    removal: _removalOf(v['removal']),
+    stateStamp: v['state_stamp'] as int?,
+    keep: _keepOf(v['keep']),
+  );
+}
+
+/// A part of a state as [partsOf] gives it: a named field state, a removal
+/// or a keep, tagged by which it is.
+List<Object?> _partJson(Object part) => switch (part) {
+  (String name, FieldState f) => ['field', name, _fieldJson(f)],
+  Removal() => ['removal', _removalJson(part)],
+  Keep() => ['keep', _keepJson(part)],
+  _ => throw StateError('no part of a state: $part'),
+};
+
+Object _partOf(Object? json) {
+  final l = json! as List<Object?>;
+  return switch (l[0]) {
+    'field' => (l[1]! as String, _fieldOf(l[2])),
+    'removal' => _removalOf(l[1])!,
+    'keep' => _keepOf(l[1])!,
+    _ => throw FormatException('no part of a state: ${l[0]}'),
+  };
+}
+
+Map<String, Object?> _setRecordJson(SetRecord r) => {
+  'type': r.type,
+  'state': _stateJson(r.state),
+  'sibling_stamp': r.siblingStamp,
+  'to_pass': r.toPass,
+  'incomplete': r.incomplete,
+  'restored': r.restored,
+  'unstamped': [
+    for (final e in r.unstamped.entries) [e.key, _fieldJson(e.value)],
+  ],
+};
+
+SetRecord _setRecordOf(Object? json) {
+  final v = json! as Map<String, Object?>;
+  return SetRecord(
+      v['type']! as String,
+      _stateOf(v['state']),
+      siblingStamp: v['sibling_stamp'] as int?,
+      toPass: v['to_pass'] as int?,
+      incomplete: v['incomplete']! as bool,
+    )
+    ..restored = v['restored']! as bool
+    ..unstamped = {
+      for (final f in (v['unstamped']! as List<Object?>).cast<List<Object?>>())
+        f[0]! as String: _fieldOf(f[1]),
+    };
+}
+
+Map<String, Object?> _contentJson(_Content c) => {
+  'whole': c.whole,
+  'removal': _removalJson(c.removal),
+  'fields': [
+    for (final (name, f) in c.fields) [name, _fieldJson(f)],
+  ],
+  'keep': _keepJson(c.keep),
+};
+
+_Content _contentOf(Object? json) {
+  final v = json! as Map<String, Object?>;
+  return _Content(v['whole']! as bool, _removalOf(v['removal']), {
+    for (final f in (v['fields']! as List<Object?>).cast<List<Object?>>())
+      (f[0]! as String, _fieldOf(f[1])),
+  }, _keepOf(v['keep']));
+}
+
+Map<String, Object?> _siblingRecordJson(SiblingRecord k) => {
+  'known': k.known,
+  'delivered': [for (final p in k.delivered) _partJson(p)],
+  'last': k._last == null ? null : [k._last!.$1, _contentJson(k._last!.$2)],
+  'flight': k._flight == null ? null : [k._flight!.$1, k._flight!.$2],
+  'want': k.want,
+  'settled': k._settled,
+  'barred': k._barred,
+  'fresh': k._fresh,
+  'waiting': k._waiting,
+  'unknowns': k._unknowns,
+};
+
+SiblingRecord _siblingRecordOf(Object? json) {
+  final v = json! as Map<String, Object?>;
+  final last = v['last'] as List<Object?>?;
+  final flight = v['flight'] as List<Object?>?;
+  return SiblingRecord(
+      known: v['known']! as bool,
+      delivered: {for (final p in v['delivered']! as List<Object?>) _partOf(p)},
+      want: v['want']! as bool,
+    )
+    .._last = last == null ? null : (last[0]! as int, _contentOf(last[1]))
+    .._flight = flight == null
+        ? null
+        : (flight[0]! as String, flight[1]! as int)
+    .._settled = v['settled'] as int?
+    .._barred = v['barred']! as bool
+    .._fresh = v['fresh']! as bool
+    .._waiting = v['waiting']! as bool
+    .._unknowns = v['unknowns']! as int;
+}
+
+Map<String, Object?> _layerJson(SenderLayer l) => {
+  'type': l.type,
+  'version': l.version,
+  'there': l.there,
+  'message': _hex(l.message),
+  'schema': l.schema,
+  'values': {for (final e in l.values.entries) e.key: _hex(e.value)},
+  'beside': l.beside == null ? null : _layerJson(l.beside!),
+};
+
+SenderLayer? _layerOf(Object? json) {
+  if (json == null) return null;
+  final v = json as Map<String, Object?>;
+  return SenderLayer(
+    v['type'] as String?,
+    v['version']! as int,
+    _unhex(v['message']! as String),
+    there: v['there']! as bool,
+    schema: v['schema'] as String?,
+    values: {
+      for (final e in _entries(v['values'])) e.key: _unhex(e.value! as String),
+    },
+    beside: _layerOf(v['beside']),
+  );
+}
+
+Map<String, Object?> _otherSenderJson(OtherSender s) => {
+  'serial': s.serial,
+  'first': s.first,
+  'chain': [for (final m in s.chain) _hex(m)],
+  'manifests': {
+    for (final e in s.manifests.entries) e.key: [e.value.$1, _hex(e.value.$2)],
+  },
+  'records': {for (final e in s.records.entries) e.key: _layerJson(e.value)},
+  'ids': s.ids,
+  'schemas': s.schemas,
+  'live': [...s.live],
+  'known_by': s.knownBy == null ? null : [...s.knownBy!],
+  'proposals': {
+    for (final e in s._proposals.entries)
+      e.key: [
+        _hex(e.value.message),
+        e.value.record,
+        e.value.day,
+        e.value.shown,
+      ],
+  },
+};
+
+OtherSender _otherSenderOf(Object? json) {
+  final v = json! as Map<String, Object?>;
+  final knownBy = v['known_by'];
+  final sender = OtherSender(v['serial']! as int, v['first']! as String)
+    ..knownBy = knownBy == null ? null : {..._stringsOf(knownBy)};
+  sender.chain.addAll([
+    for (final m in v['chain']! as List<Object?>) _unhex(m! as String),
+  ]);
+  for (final e in _entries(v['manifests'])) {
+    final l = e.value! as List<Object?>;
+    sender.manifests[e.key] = (l[0]! as int, _unhex(l[1]! as String));
+  }
+  for (final e in _entries(v['records'])) {
+    sender.records[e.key] = _layerOf(e.value)!;
+  }
+  sender.ids.addAll(_textsOf(v['ids']));
+  sender.schemas.addAll(_textsOf(v['schemas']));
+  sender.live.addAll(_stringsOf(v['live']));
+  for (final e in _entries(v['proposals'])) {
+    final l = e.value! as List<Object?>;
+    sender._proposals[e.key] = _Proposal(
+      _unhex(l[0]! as String),
+      l[1]! as String,
+      l[2]! as int,
+      shown: l[3]! as bool,
+    );
+  }
+  return sender;
 }

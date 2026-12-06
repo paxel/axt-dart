@@ -538,4 +538,44 @@ void main() {
       expect(made, isFalse);
     });
   });
+
+  group('a snapshot', () {
+    test('a device rebuilt from its snapshot gives the same snapshot and '
+        'goes on as the device would', () async {
+      Future<SetDevice> played() async {
+        final d = await device(
+          siblings: [sibling.hex],
+          others: [a.hex],
+          forwards: 8,
+          onDelete: OnDelete.keep,
+          accepted: true,
+        );
+        d.at(1000, []);
+        await d.take(await data(a, x, 1), text);
+        d.at(2000, [1, 2]);
+        await d.layerChange(a.hex, x, 'set', {'title': string('Mine')});
+        d.at(3000, [3, 4]);
+        await d.take(await delete(a, x, 2), null);
+        d.at(4000, [5, 6]);
+        await d.userChange(y, type, ChangeAction.create, {
+          'title': string('Own'),
+        }, unhex(fp));
+        return d;
+      }
+
+      final d = await played();
+      final first = d.snapshot();
+      final rebuilt = await SetDevice.fromSnapshot(own.seed, first);
+      expect(rebuilt.keyHex, d.keyHex);
+      expect(rebuilt.snapshot(), first);
+
+      for (final device in [d, rebuilt]) {
+        device.at(5000, [7, 8]);
+        await device.userChange(y, type, ChangeAction.set, {
+          'title': string('Again'),
+        }, unhex(fp));
+      }
+      expect(rebuilt.snapshot(), d.snapshot());
+    });
+  });
 }
