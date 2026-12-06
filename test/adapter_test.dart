@@ -319,4 +319,13 @@ void main() {
       containsPair('failure', isA<String>()),
     );
   });
+
+  test('a role that is neither client nor server fails', () async {
+    final reply = await run('hello_frame', {
+      'seed': '00' * 32,
+      'role': 'neither',
+      'certificate_sha256': '00' * 32,
+    });
+    expect(reply['failure'], contains('neither client nor server'));
+  });
 }

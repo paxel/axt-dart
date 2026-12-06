@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -39,6 +40,17 @@ final class MemoryStore implements AxtStore {
       data = before;
       rethrow;
     }
+  }
+}
+
+/// A [MemoryStore] that counts its transactions.
+final class CountingStore extends MemoryStore {
+  int transactions = 0;
+
+  @override
+  Future<T> transaction<T>(Future<T> Function() body) {
+    transactions++;
+    return super.transaction(body);
   }
 }
 
@@ -135,6 +147,7 @@ void main() {
     final first = await read(file);
     expect(first.records.single.result, 'APPLIED');
     expect(changes.single.value, {'text': 'vet', 'note': ''});
+    expect(changes.single.kind, RecordChangeKind.changed);
     expect((await reader.inspect(file)).firstContact, isFalse);
     expect((await read(file)).records.single.result, 'DUPLICATE');
 
@@ -144,12 +157,14 @@ void main() {
     ], receiver: b.public);
     expect((await read(file)).records.single.result, 'MERGED');
     expect(held[id], {'text': 'vet at 10', 'note': 'mine'});
+    expect(changes.last.kind, RecordChangeKind.changed);
 
     // The user discards the change; the withdrawal then removes the copy.
     held[id] = {'text': 'vet at 10', 'note': ''};
     file = await sender.writeFile([], receiver: b.public);
     expect((await read(file)).records.single.result, 'WITHDRAWN');
     expect(held[id], isNull);
+    expect(changes.last.kind, RecordChangeKind.withdrawn);
     file = await sender.writeFile([], receiver: b.public);
     expect((await read(file)).records.single.result, 'DUPLICATE');
 
@@ -157,13 +172,20 @@ void main() {
       OutgoingRecord(id, memo, {'text': 'back', 'note': ''}),
     ], receiver: b.public);
     expect((await read(file)).records.single.result, 'APPLIED');
+    expect(changes.last.kind, RecordChangeKind.undeleted);
     file = await sender.writeFile([
       OutgoingRecord.deleted(id),
     ], receiver: b.public);
     expect((await read(file)).records.single.result, 'APPLIED');
     expect(held[id], isNull);
+    expect(changes.last.kind, RecordChangeKind.deleted);
+    file = await sender.writeFile([
+      OutgoingRecord(id, memo, {'text': 'again', 'note': ''}),
+    ], receiver: b.public);
+    expect((await read(file)).records.single.result, 'APPLIED');
+    expect(changes.last.kind, RecordChangeKind.undeleted);
     file = await sender.writeFile([], receiver: b.public);
-    expect((await read(file)).records, isEmpty);
+    expect((await read(file)).records.single.result, 'WITHDRAWN');
   });
 
   test('an export has no withdrawals and a record that does not fit', () async {
@@ -270,6 +292,41 @@ void main() {
     );
     expect(store.data, isEmpty);
   });
+
+  test(
+    'a call started in onRecord after its end has its own transaction',
+    () async {
+      final sender = await AxtNode.open(
+        store: MemoryStore(),
+        signingSeed: a.seed,
+        manifest: manifest('Sender'),
+      );
+      final store = CountingStore();
+      final reader = await AxtNode.open(
+        store: store,
+        signingSeed: b.seed,
+        manifest: manifest('Reader'),
+        readers: [memo],
+      );
+      final file = await sender.writeFile([
+        OutgoingRecord(newRecordId(), memo, {'text': 'x', 'note': ''}),
+      ]);
+      final later = Completer<Uint8List>();
+      await reader.apply(
+        await reader.inspect(file),
+        acceptSender: true,
+        onRecord: (_) async {
+          Timer.run(() {
+            later.complete(reader.writeFile(const []));
+          });
+        },
+        currentValue: (_, _) async => null,
+      );
+      final before = store.transactions;
+      await later.future;
+      expect(store.transactions, before + 1);
+    },
+  );
 
   test('record ids and stamps', () {
     final id = newRecordId(now: DateTime.utc(2026, 11, 21));

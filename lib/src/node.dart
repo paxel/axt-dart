@@ -1,9 +1,11 @@
 /// The public face of the library: one installation of an app that speaks
-/// AXT through files, keeping its AXT state in the app's store
-/// (`docs/adr/0001-the-public-api.md`).
+/// AXT through files and live connections on the local network, keeping its
+/// AXT state in the app's store (`docs/adr/0001-the-public-api.md`).
 library;
 
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -12,23 +14,36 @@ import 'package:crypto/crypto.dart' as crypto;
 
 import 'container.dart';
 import 'device_sets.dart';
+import 'discovery.dart';
 import 'ed25519.dart' as ed25519;
 import 'envelope.dart';
 import 'errors.dart';
 import 'file_reader.dart';
+import 'limits.dart';
 import 'links.dart' show withoutLinks;
+import 'live_session.dart';
+import 'local_connection.dart';
 import 'manifest.dart';
-import 'record_decoder.dart' show parseTypeSchema;
+import 'qr.dart';
+import 'record_decoder.dart' show decodeRecord, parseTypeSchema;
 import 'records.dart';
 import 'relation_index.dart';
+import 'siblings.dart'
+    show OnDelete, SenderLayer, SetDevice, SetRecord, fingerprintOf, uuidKey;
 import 'signing.dart';
+import 'sync.dart' as sync;
 import 'type_description.dart';
+
+part 'connection.dart';
+part 'own_set.dart';
+part 'set_sync.dart';
 
 /// The key-value storage of bytes that the app implements for the library.
 ///
-/// The library runs every received file and every written file in one
-/// [transaction]; the app runs it on the same connection as its own data, so
-/// that both are written together or not at all.
+/// The library runs every received file, every written file and every
+/// message of a live connection in one [transaction], one at a time; the
+/// app runs it on the same connection as its own data, so that both are
+/// written together or not at all.
 abstract interface class AxtStore {
   /// The value of [key], or null.
   Future<Uint8List?> read(String key);
@@ -46,6 +61,21 @@ abstract interface class AxtStore {
   Future<T> transaction<T>(Future<T> Function() body);
 }
 
+/// What happened to a received record, as the app sees it.
+enum RecordChangeKind {
+  /// The record is new, or its value changed.
+  changed,
+
+  /// The record was deleted; the change has no value.
+  deleted,
+
+  /// The record was deleted or withdrawn, and is there again.
+  undeleted,
+
+  /// The sender withdrew the record; the change has no value.
+  withdrawn,
+}
+
 /// What the app gets for one received record that changed what it holds.
 final class RecordChange {
   const RecordChange({
@@ -54,6 +84,7 @@ final class RecordChange {
     required this.type,
     required this.value,
     required this.outcome,
+    required this.kind,
   });
 
   /// The sender, by the key it was first accepted with.
@@ -71,6 +102,9 @@ final class RecordChange {
 
   /// `APPLIED`, `MERGED` or `WITHDRAWN`.
   final Outcome outcome;
+
+  /// What happened to the record.
+  final RecordChangeKind kind;
 }
 
 /// A record of the app's own, as it hands it to the library to send.
@@ -141,7 +175,11 @@ final class FilePreview {
 
 /// What [AxtNode.apply] did with a file.
 final class FileResult {
-  const FileResult(this.accepted, this.records);
+  const FileResult(this.accepted, this.records, {this.removedFromSet = false});
+
+  /// Whether the file removed the app's own key from its set: the app is
+  /// in the removed state of [AxtNode.isRemoved] now.
+  final bool removedFromSet;
 
   /// Whether the sender was known or accepted, so that records were applied.
   final bool accepted;
@@ -240,6 +278,11 @@ Uint8List _encode(Object? json) => utf8.encode(jsonEncode(_toJson(json)));
 
 Object? _decode(Uint8List bytes) => _fromJson(jsonDecode(utf8.decode(bytes)));
 
+/// A transaction of the store while it runs.
+final class _Running {
+  bool open = true;
+}
+
 /// One installation of an app that speaks AXT.
 final class AxtNode {
   AxtNode._(
@@ -248,6 +291,7 @@ final class AxtNode {
     this.publicKey,
     this._manifest,
     this._readers,
+    this._readerTypes,
     this._policy,
     this._clock,
   );
@@ -273,6 +317,7 @@ final class AxtNode {
       publicKey,
       manifest,
       {for (final type in readers) type.name: type.schemaText},
+      {for (final type in readers) type.fingerprint: type},
       policy,
       clock ?? DateTime.now,
     );
@@ -286,8 +331,64 @@ final class AxtNode {
 
   final Map<String, Object?> _manifest;
   final Map<String, String> _readers;
+
+  /// The [_readers] by the fingerprints of their schemas.
+  final Map<int, TypeDescription> _readerTypes;
   final RecordPolicy _policy;
   final DateTime Function() _clock;
+
+  /// The open connections and listeners, which end when the app's own key
+  /// is removed from its set.
+  final Set<AxtConnection> _connections = {};
+  final Set<AxtListener> _listeners = {};
+
+  /// The app's own key was removed from its set: every connection and
+  /// listener ends, since the app signs nothing more.
+  void _endForRemoval() {
+    for (final connection in List.of(_connections)) {
+      connection._removed();
+    }
+    for (final listener in List.of(_listeners)) {
+      unawaited(listener.close());
+    }
+  }
+
+  /// The last transaction in line; the library's transactions run one
+  /// after the other, also for several connections at once.
+  Future<void> _lastTransaction = Future.value();
+
+  /// The app's set device as the store holds it, while it is loaded; it is
+  /// dropped when a transaction fails, so that it is never ahead of the
+  /// store.
+  SetDevice? _setDevice;
+
+  static final Object _inTransaction = Object();
+
+  /// Runs [body] in a transaction of the store, after the transactions
+  /// before it; within one that is still running, [body] joins it. Code
+  /// that a transaction started and that runs after its end, such as a
+  /// timer, gets a transaction of its own.
+  Future<T> _transaction<T>(Future<T> Function() body) {
+    final running = Zone.current[_inTransaction];
+    if (running is _Running && running.open) return body();
+    final result = _lastTransaction.then((_) {
+      final token = _Running();
+      return runZoned(
+            () => _store.transaction(body),
+            zoneValues: {_inTransaction: token},
+          )
+          .whenComplete(() => token.open = false)
+          .then(
+            (value) => value,
+            onError: (Object e, StackTrace s) {
+              _setDevice = null;
+              Error.throwWithStackTrace(e, s);
+            },
+          );
+    });
+    _lastTransaction = result.then((_) {}, onError: (_) {});
+    return result;
+  }
 
   /// The short fingerprint of the app's own key, for its settings.
   String get shortFingerprintOfOwnKey => shortFingerprint(publicKey);
@@ -350,6 +451,292 @@ final class AxtNode {
     return {..._manifest, 'revision': revision};
   }
 
+  /// Whether another device of the app's set removed the app's own key
+  /// (`spec/keys.md`, section 5.3). The app then signs nothing more: every
+  /// call that would sign throws [AxtException] `DEVICE_REJECTED`, so it
+  /// neither listens nor connects nor writes files. Its state stays; to
+  /// come back, the app opens the library with a new signing key and joins
+  /// again.
+  Future<bool> isRemoved() async => await _store.read('removed') != null;
+
+  /// Its user created the record [id], a UUID, of [type] with [value]: one
+  /// change of `spec/sync.md`, section 3.5, which stamps every field, and
+  /// which the library sends to the other devices of the app's set.
+  ///
+  /// [create], [change], [delete] and [undelete] each run in one
+  /// transaction of the store. Throws [StateError] for a record the app's
+  /// set holds already, and when no stamp is left (section 2.3); and
+  /// [AxtException] `DEVICE_REJECTED` once the app's own key is removed from
+  /// its set.
+  Future<void> create(
+    String id,
+    TypeDescription type,
+    Map<String, Object?> value,
+  ) => _userStep(id, (device, held) async {
+    if (held != null) throw StateError('the record $id exists');
+    device.keepDescription(type.datum);
+    final schema = type.schema;
+    return device.userChange(
+      id,
+      type.name,
+      sync.ChangeAction.create,
+      sync.recordParts(schema, sync.fieldBytes(schema, type.encode(value))),
+      crc64ToBytes(type.fingerprint),
+    );
+  });
+
+  /// Its user changed the record [id] to [value], in one step: the library
+  /// stamps only the fields whose value differs from the one it holds, with
+  /// one stamp (`spec/sync.md`, section 3.5); a value that changes no field
+  /// takes no stamp. The value is of the app's type of the record, one of
+  /// its readers or the type it was created with.
+  ///
+  /// Throws [StateError] for a record that is not there.
+  Future<void> change(String id, Map<String, Object?> value) =>
+      _userStep(id, (device, held) async {
+        if (held == null || held.state.deleted) {
+          throw StateError('the record $id is not there');
+        }
+        final type =
+            _typeNamed(device, held.type) ??
+            (throw StateError('the app has no type ${held.type}'));
+        final schema = type.schema;
+        final fields = held.state.fields;
+        final parts = <String, Uint8List>{};
+        for (final MapEntry(key: name, value: bytes)
+            in sync.fieldBytes(schema, type.encode(value)).entries) {
+          if (sync.elementMember(schema, name) == null) {
+            parts[name] = bytes;
+          } else {
+            parts.addAll(sync.listChange(schema, name, bytes, fields));
+          }
+        }
+        final changed = {
+          for (final MapEntry(:key, :value) in parts.entries)
+            if (!sync.sameBytes(fields[key]?.value, value)) key: value,
+        };
+        if (changed.isEmpty) return null;
+        return device.userChange(
+          id,
+          held.type,
+          sync.ChangeAction.set,
+          changed,
+          crc64ToBytes(type.fingerprint),
+        );
+      });
+
+  /// Its user deleted the record [id] (`spec/sync.md`, section 3.5).
+  ///
+  /// Throws [StateError] for a record that is not there.
+  Future<void> delete(String id) => _userStep(id, (device, held) async {
+    if (held == null || held.state.deleted) {
+      throw StateError('the record $id is not there');
+    }
+    return device.userChange(
+      id,
+      held.type,
+      sync.ChangeAction.delete,
+      const {},
+      Uint8List(8),
+    );
+  });
+
+  /// Its user took back the deletion of the record [id] (`spec/sync.md`,
+  /// section 3.5).
+  ///
+  /// Throws [StateError] for a record that is not deleted.
+  Future<void> undelete(String id) => _userStep(id, (device, held) async {
+    if (held == null || !held.state.deleted) {
+      throw StateError('the record $id is not deleted');
+    }
+    return device.userChange(
+      id,
+      held.type,
+      sync.ChangeAction.takeBack,
+      const {},
+      Uint8List(8),
+    );
+  });
+
+  /// Listens on the local network on [address] (all IPv4 addresses when
+  /// null) and [port] (0: one of the system's choice), with a certificate
+  /// made for this time of listening. With [discovery] and [instance], it
+  /// advertises itself under [instance] until [AxtListener.close].
+  ///
+  /// The records of every connection go through [handlers], as in [apply].
+  ///
+  /// With [join], the listener's code is a join code, by which a new device
+  /// of the app's user joins the app's set: a connection to it brings
+  /// [JoinRequested] for one new device (`spec/transports.md`, section 4.7).
+  /// Reports that the app's user changed the received record [id] of
+  /// [sender] to [value]: the fields that differ from what the sender sent
+  /// go to the other devices of the set as the owner's values
+  /// (`spec/sync.md`, section 21).
+  ///
+  /// Throws [ArgumentError] for a record the app does not hold of
+  /// [sender], and [AxtException] `DEVICE_REJECTED` on a removed device.
+  Future<void> changeReceived(
+    String sender,
+    String id,
+    Map<String, Object?> value,
+  ) => _ownerStep(sender, id, 'set', (layer) {
+    final writer = parseTypeSchema(layer.schema!);
+    return {
+      for (final MapEntry(key: name, value: bytes) in layer.values.entries)
+        if (value.containsKey(name))
+          if (AvroCodec(writer: sync.fieldNamed(writer, name)!.schema)
+                  .encode(value[name])
+              case final given when !sync.sameBytes(given, bytes))
+            name: given,
+    };
+  });
+
+  /// Reports that the app's user deleted the received record [id] of
+  /// [sender]; the other devices of the set take the deletion
+  /// (`spec/sync.md`, section 21).
+  ///
+  /// Throws as [changeReceived].
+  Future<void> deleteReceived(String sender, String id) =>
+      _ownerStep(sender, id, 'delete', (_) => const {});
+
+  Future<AxtListener> listen({
+    required RecordHandlers handlers,
+    InternetAddress? address,
+    int port = 0,
+    AxtDiscovery? discovery,
+    String? instance,
+    bool join = false,
+  }) async {
+    await _checkNotRemoved();
+    final local = await LocalListener.bind(
+      address: address ?? InternetAddress.anyIPv4,
+      port: port,
+      seed: _seed,
+    );
+    Advertising? advertising;
+    if (discovery != null && instance != null) {
+      try {
+        advertising = await discovery.advertise(
+          instance: instance,
+          port: local.port,
+        );
+      } on Object {
+        await local.close();
+        rethrow;
+      }
+    }
+    final joinCode = join ? _JoinCode() : null;
+    final bound = address ?? InternetAddress.anyIPv4;
+    final addresses =
+        bound == InternetAddress.anyIPv4 || bound == InternetAddress.anyIPv6
+        ? await _localAddresses()
+        : [bound];
+    final listener = AxtListener._(
+      local,
+      advertising,
+      local.connections.map(
+        (c) => AxtConnection._(this, c, handlers, joinCode: joinCode),
+      ),
+      QrPayload(
+        signingKey: publicKey,
+        local: QrLocal([
+          for (final a in addresses.take(limit('transports.qr_addresses')))
+            a.rawAddress,
+        ], local.port),
+        join: join,
+      ),
+    );
+    listener._node = this;
+    _listeners.add(listener);
+    return listener;
+  }
+
+  /// The IPv4 addresses of the device on its networks, for its code.
+  static Future<List<InternetAddress>> _localAddresses() async {
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+    );
+    final addresses = [
+      for (final i in interfaces) ...i.addresses.where((a) => !a.isLoopback),
+    ];
+    return addresses.isEmpty ? [InternetAddress.loopbackIPv4] : addresses;
+  }
+
+  /// Connects to the first of [addresses] that answers on [port], such as
+  /// those of an app found by discovery. With [expectedKey], the
+  /// `signing_key` of a scanned code, the connection ends unless the other
+  /// app proves that key.
+  ///
+  /// Throws [SocketException] when no address answers.
+  Future<AxtConnection> connect({
+    required List<InternetAddress> addresses,
+    required int port,
+    required RecordHandlers handlers,
+    Uint8List? expectedKey,
+  }) async {
+    await _checkNotRemoved();
+    return AxtConnection._(
+      this,
+      await LocalConnection.connect(
+        addresses: addresses,
+        port: port,
+        seed: _seed,
+        expectedKey: expectedKey,
+      ),
+      handlers,
+    );
+  }
+
+  /// Connects to the app of a scanned [code] on the local network.
+  ///
+  /// With [join], which the app sets only when its user asked to join, the
+  /// code must be a join code: the app asks the device that shows it to add
+  /// it to that device's set, and the connection reports [Joined] or
+  /// [JoinRejected]. A sent request binds the app (`spec/keys.md`, section
+  /// 5.2): if the join is not completed and the user no longer wants it,
+  /// the app opens the library with a new signing key before it sends
+  /// anything else.
+  ///
+  /// Throws [ArgumentError] for a code without `local`, for a join code
+  /// without [join] and for [join] with another code; [StateError] for
+  /// [join] when the app's set has or had another device; and
+  /// [SocketException] when no address answers.
+  Future<AxtConnection> connectToCode(
+    QrPayload code, {
+    required RecordHandlers handlers,
+    bool join = false,
+  }) async {
+    final local = code.local;
+    if (local == null) {
+      throw ArgumentError.value(code, 'code', 'no local network address');
+    }
+    if (code.join != join) {
+      throw ArgumentError.value(
+        code,
+        'code',
+        join ? 'not a join code' : 'a join code, and no join was asked for',
+      );
+    }
+    await _checkNotRemoved();
+    if (join && (await _ownChain()).isNotEmpty) {
+      throw StateError('the app is in a device set already');
+    }
+    return AxtConnection._(
+      this,
+      await LocalConnection.connect(
+        addresses: [
+          for (final address in local.addresses)
+            InternetAddress.fromRawAddress(address),
+        ],
+        port: local.port,
+        seed: _seed,
+        expectedKey: code.signingKey,
+      ),
+      handlers,
+      joinTo: join ? code.signingKey : null,
+    );
+  }
+
   /// Checks [file] as a whole and tells what it holds, applying nothing.
   ///
   /// Throws [AxtException] `FILE_REJECTED` for a file rejected as a whole.
@@ -402,13 +789,79 @@ final class AxtNode {
     required Future<void> Function(RecordChange change) onRecord,
     required Future<Map<String, Object?>?> Function(String sender, String id)
     currentValue,
-  }) => _store.transaction(() async {
+  }) async {
+    final forwards = <_ToSibling>[];
+    final result = await _applyFile(
+      preview,
+      onRecord,
+      currentValue,
+      acceptSender,
+      forwards,
+    );
+    _toSiblings(forwards);
+    if (result.removedFromSet) _endForRemoval();
+    return result;
+  }
+
+  Future<FileResult> _applyFile(
+    FilePreview preview,
+    Future<void> Function(RecordChange change) onRecord,
+    Future<Map<String, Object?>?> Function(String sender, String id)
+    currentValue,
+    bool acceptSender,
+    List<_ToSibling> forwards,
+  ) => _transaction(() async {
     final file = preview.file;
+    final wasRemoved = await isRemoved();
+    final own = await _takeOwnChanges(file.chain);
+    final removed = own.removed && !wasRemoved;
+    final key = preview.sender;
+    final set = await _ownSet();
+    if (key == _hex(publicKey) ||
+        set.current.contains(key) ||
+        set.removed.contains(key)) {
+      // A file of the app's own set (sync.md, section 13.4).
+      final results = <FileRecordResult>[];
+      forwards.addAll(
+        await _setStep((device, _) async {
+          final before = {
+            for (final MapEntry(:key, :value) in device.records.entries)
+              key: value.state,
+          };
+          final out = <Uint8List>[];
+          for (final m in file.records) {
+            final ref = m.envelope.record!;
+            var taken = false;
+            if (m.envelope.kind == Kind.data) {
+              final fingerprint = SingleObjectHeader.parse(m.envelope.body)
+                  .fingerprint;
+              final (made, sent) = await device.fileRecord(
+                m.bytes,
+                file.schemas[fingerprint]!.schemaText,
+              );
+              taken = made;
+              out.addAll(sent);
+            }
+            results.add(
+              FileRecordResult(
+                ref.id,
+                ref.version,
+                taken ? 'APPLIED' : 'IGNORED',
+              ),
+            );
+          }
+          await _tellApp(device, before, onRecord);
+          return out;
+        }),
+      );
+      return FileResult(true, results, removedFromSet: removed);
+    }
     final receiver = await _receiver();
     await receiver.receiveChain(file.chain);
-    final key = preview.sender;
     if (receiver.stateOf(key) == KeyState.unknown) {
-      if (!acceptSender) return const FileResult(false, []);
+      if (!acceptSender) {
+        return FileResult(false, const [], removedFromSet: removed);
+      }
       receiver.senders.add(KnownSender(key, current: {key}));
     }
     await _saveSenders(receiver);
@@ -420,9 +873,18 @@ final class AxtNode {
             message.envelope.record!.version,
             'SENDER_REMOVED',
           ),
-      ]);
+      ], removedFromSet: removed);
     }
     final sender = receiver.currentSenderOf(key)!.name;
+    // Kept for the extensions of these types that go on with the app's own
+    // records (fields.md, section 12.2).
+    for (final type in file.schemas.values) {
+      if (_readerTypes.containsKey(type.fingerprint)) continue;
+      await _store.write(
+        _descriptionKey(type.fingerprint),
+        utf8.encode(jsonEncode(type.toJson())),
+      );
+    }
     final held = <String, HeldRecord>{};
     final current = <String, Map<String, Object?>?>{};
     final ids = <String, String>{};
@@ -435,20 +897,14 @@ final class AxtNode {
       }
       ids[id] = message.envelope.record!.id;
       if (held.containsKey(id)) continue;
-      final stored = await _store.read('record/$sender/$id');
-      if (stored == null) continue;
-      final json = _decode(stored)! as Map<String, Object?>;
-      final record = HeldRecord(
-        version: json['version']! as int,
-        state: HeldState.values.byName(json['state']! as String),
-        type: json['type'] as String?,
-        taken: json['taken'] as Map<String, Object?>?,
-      );
+      final record = await _heldRecord(sender, id);
+      if (record == null) continue;
       held[id] = record;
       current[id] = record.state == HeldState.there
           ? await currentValue(sender, id)
           : null;
     }
+    final before = {for (final e in held.entries) e.key: e.value.state};
     final reader = FileReader(
       manifest: _manifestValue,
       readers: _readers,
@@ -465,32 +921,138 @@ final class AxtNode {
       final applied = result.applied;
       if (applied == null) continue;
       final id = recordKey(result.id);
-      await _store.write(
-        'record/$sender/$id',
-        _encode({
-          'version': applied.held.version,
-          'state': applied.held.state.name,
-          'type': applied.held.type,
-          'taken': applied.held.taken,
-        }),
+      await _keepRecord(
+        sender,
+        id,
+        ids[id]!,
+        applied,
+        before[id],
+        _decodedSchema(file, applied),
+        onRecord,
       );
-      await _index(sender, id, applied.value, _decodedSchema(file, applied));
-      if (applied.outcome == Outcome.applied ||
-          applied.outcome == Outcome.merged ||
-          applied.outcome == Outcome.withdrawn) {
-        await onRecord(
-          RecordChange(
-            sender: sender,
-            id: ids[id]!,
-            type: applied.held.type,
-            value: applied.value,
-            outcome: applied.outcome,
-          ),
-        );
+    }
+    // What the app took from the file goes on to its siblings (sync.md,
+    // section 24.2).
+    for (final message in file.chain) {
+      forwards.addAll(await _takeOfOther(message, null, file: true));
+    }
+    if (file.manifestMessage case final manifest?) {
+      forwards.addAll(await _takeOfOther(manifest, null, file: true));
+    }
+    for (final (i, result) in results.indexed) {
+      if (result.applied == null) continue;
+      final message = file.records[i];
+      final text = message.envelope.kind == Kind.data
+          ? file
+                .schemas[SingleObjectHeader.parse(message.envelope.body)
+                    .fingerprint]!
+                .schemaText
+          : null;
+      forwards.addAll(await _takeOfOther(message.bytes, text, file: true));
+    }
+    return FileResult(true, results, removedFromSet: removed);
+  });
+
+  /// What the app holds of the record [id] of [sender], or null.
+  Future<HeldRecord?> _heldRecord(String sender, String id) async {
+    final stored = await _store.read('record/$sender/$id');
+    if (stored == null) return null;
+    final json = _decode(stored)! as Map<String, Object?>;
+    return HeldRecord(
+      version: json['version']! as int,
+      state: HeldState.values.byName(json['state']! as String),
+      type: json['type'] as String?,
+      taken: json['taken'] as Map<String, Object?>?,
+    );
+  }
+
+  /// Keeps [applied] for the record [id] (as sent: [rawId]) of [sender],
+  /// [before] its state before, decoded with [schema], and hands the app
+  /// what changes for it.
+  Future<void> _keepRecord(
+    String sender,
+    String id,
+    String rawId,
+    Applied applied,
+    HeldState? before,
+    Schema? schema,
+    Future<void> Function(RecordChange change) onRecord,
+  ) async {
+    await _store.write(
+      'record/$sender/$id',
+      _encode({
+        'version': applied.held.version,
+        'state': applied.held.state.name,
+        'type': applied.held.type,
+        'taken': applied.held.taken,
+      }),
+    );
+    await _index(sender, id, applied.value, schema);
+    if (applied.outcome == Outcome.applied ||
+        applied.outcome == Outcome.merged ||
+        applied.outcome == Outcome.withdrawn) {
+      await onRecord(
+        RecordChange(
+          sender: sender,
+          id: rawId,
+          type: applied.held.type,
+          value: applied.value,
+          outcome: applied.outcome,
+          kind: _kindOf(applied, before),
+        ),
+      );
+    }
+  }
+
+  static String _descriptionKey(int fingerprint) =>
+      'description/${fingerprint.toUnsigned(64).toRadixString(16).padLeft(16, '0')}';
+
+  /// Adds to [schemas] the types of the extensions in [value], a record of
+  /// [schema], whose descriptions the app knows as readers or the library
+  /// kept from received files: each found by the fingerprint in the
+  /// extension's `data`, and only where its full name is the extension's
+  /// name (fields.md, section 12.2). An extension of a type not found goes
+  /// without its description.
+  Future<void> _addExtensionTypes(
+    Schema schema,
+    Map<String, Object?> value,
+    Map<int, TypeDescription> schemas,
+  ) async {
+    for (final MapEntry(key: list, value: key) in elementListsOf(
+      schema,
+    ).entries) {
+      if (key != ElementKey.name) continue;
+      for (final element in value[list]! as List<Object?>) {
+        final extension = element! as Map<String, Object?>;
+        final int fingerprint;
+        try {
+          fingerprint = SingleObjectHeader.parse(
+            extension['data']! as Uint8List,
+          ).fingerprint;
+        } on DecodeException {
+          continue;
+        }
+        if (schemas.containsKey(fingerprint)) continue;
+        var type = _readerTypes[fingerprint];
+        if (type == null) {
+          final kept = await _store.read(_descriptionKey(fingerprint));
+          if (kept == null) continue;
+          type = TypeDescription.fromJson(jsonDecode(utf8.decode(kept)));
+        }
+        if (type.name == extension['name']) schemas[fingerprint] = type;
       }
     }
-    return FileResult(true, results);
-  });
+  }
+
+  /// What happened to a record that was [before] in the receiver, as the
+  /// app sees it.
+  static RecordChangeKind _kindOf(Applied applied, HeldState? before) {
+    if (applied.outcome == Outcome.withdrawn) return RecordChangeKind.withdrawn;
+    if (applied.value == null) return RecordChangeKind.deleted;
+    return before == null || before == HeldState.there
+        ? RecordChangeKind.changed
+        : RecordChangeKind.undeleted;
+  }
 
   /// The schema a received record was decoded with: the reader's, or the
   /// writer's.
@@ -610,19 +1172,40 @@ final class AxtNode {
     ];
   }
 
+  /// The next stamp of the app, from one counter with its set device
+  /// (`spec/sync.md`, section 2.2).
   Future<int> _stamp() async {
+    final device = await _heldSet();
     final stored = await _store.read('stamp');
-    final highest = stored == null ? 0 : _decode(stored)! as int;
+    final highest = max(
+      stored == null ? 0 : _decode(stored)! as int,
+      device?.highest ?? 0,
+    );
     final stamp = nextStamp(
       highest,
       nowMs: _clock().millisecondsSinceEpoch,
       random: _random.nextInt(32768),
     );
+    if (device != null) {
+      device.highest = stamp;
+      await _saveSet(device);
+    }
     await _store.write('stamp', _encode(stamp));
     return stamp;
   }
 
-  Future<Uint8List> _sign(Kind kind, RecordRef? record, Uint8List body) async {
+  /// The message of [kind], signed, as in a file: without the
+  /// single-object header of the envelope.
+  Future<Uint8List> _sign(Kind kind, RecordRef? record, Uint8List body) async =>
+      Uint8List.sublistView(await _signLive(kind, record, body), 10);
+
+  /// The live message of [kind], signed.
+  Future<Uint8List> _signLive(
+    Kind kind,
+    RecordRef? record,
+    Uint8List body,
+  ) async {
+    await _checkNotRemoved();
     final unsigned = encodeMessage(
       Envelope(
         kind: kind,
@@ -636,10 +1219,7 @@ final class AxtNode {
       _seed,
       signedBytesOfLiveMessage(unsigned),
     );
-    return Uint8List.sublistView(
-      unsigned..setAll(unsigned.length - 64, signature),
-      10,
-    );
+    return unsigned..setAll(unsigned.length - 64, signature);
   }
 
   /// The version of the app's own record [id] with the content [digest]: the
@@ -660,6 +1240,144 @@ final class AxtNode {
     return version;
   }
 
+  /// The kind, the record and the body of the message of [record], one of
+  /// the app's own records, to [to] (a receiver's key in hex) or into an
+  /// export; keeps its version and what was sent, and adds its type to
+  /// [schemas].
+  ///
+  /// A record of the app's set goes as its state is on the set device, under
+  /// its state stamp (`spec/sync.md`, section 5.1); null for one that
+  /// section does not let go.
+  Future<(Kind, RecordRef, Uint8List)?> _outgoing(
+    OutgoingRecord record, {
+    required String? to,
+    required Set<String> sharedIds,
+    required bool ownUser,
+    required Map<int, TypeDescription> schemas,
+  }) async {
+    final id = recordKey(record.id);
+    var value = record.value;
+    var recordType = record.type;
+    int? setVersion;
+    final device = await _heldSet();
+    final held = device?.records[id];
+    if (held != null) {
+      recordType ??= _typeNamed(device!, held.type);
+      final type = recordType;
+      if (type == null || held.incomplete || device!.heldBack(held)) {
+        return null;
+      }
+      final message = sync.recordMessage(
+        held.state,
+        writerFields: {for (final f in type.schema.fields) f.name},
+        writerVersion: sync.axtVersionOf(type.schema),
+        versionOf: (fp) => switch (_SetSync._schemaOf(device, fp)) {
+          final schema? => sync.axtVersionOf(schema),
+          null => 0,
+        },
+      );
+      if (message == null) return null;
+      setVersion = message.version;
+      value = message.kind == sync.MessageKind.data
+          ? _valueOf(device, held, held.state)
+          : null;
+    }
+    final Kind kind;
+    final Uint8List body;
+    Uint8List whole;
+    if (value == null) {
+      kind = Kind.delete;
+      body = whole = Uint8List(0);
+    } else {
+      kind = Kind.data;
+      final type = recordType!;
+      schemas[type.fingerprint] = type;
+      final codec = AvroCodec(writer: type.schema);
+      // The version follows the record whole, whatever goes along.
+      whole = codec.encodeSingleObject(value);
+      body = record.withLinks || ownUser
+          ? whole
+          : codec.encodeSingleObject(
+              withoutLinks(
+                type.schema,
+                value,
+                shared: sharedIds,
+                ownKeys: {_hex(publicKey)},
+              ),
+            );
+    }
+    await _index(_hex(publicKey), id, value, recordType?.schema);
+    final digest = _hex(crypto.sha256.convert(whole).bytes);
+    if (setVersion != null && to != null) {
+      setVersion = await _shareAgain(device!, id, setVersion, to);
+    }
+    var version = setVersion ?? await _versionOf(id, digest);
+    if (setVersion != null) {
+      await _store.write(
+        'own/$id',
+        _encode({'version': setVersion, 'digest': digest}),
+      );
+    }
+    final withdrawal = to == null
+        ? null
+        : await _store.read('withdrawal/$to/$id');
+    if (setVersion == null &&
+        withdrawal != null &&
+        (_decode(withdrawal)! as int) >= version) {
+      // Shared again: a version above the withdrawal (shares.md, 6.2).
+      version = await _stamp();
+      await _store.write(
+        'own/$id',
+        _encode({'version': version, 'digest': digest}),
+      );
+    }
+    if (to != null) {
+      // Sending the record again supersedes its last withdrawal.
+      await _store.delete('withdrawal/$to/$id');
+      await _store.write(
+        'sent/$to/$id',
+        _encode({'kind': kind.symbol, 'id': record.id}),
+      );
+    }
+    return (kind, RecordRef(record.id, version), body);
+  }
+
+  /// The version of the record [id] of the set toward [to], whose state
+  /// stamp is [version]: where the record was withdrawn from [to] at that
+  /// version or above, it is shared again and takes a new state stamp after
+  /// the versions of all its withdrawals (`spec/shares.md`, section 6.2;
+  /// `spec/sync.md`, section 3.3, occasion 8).
+  Future<int> _shareAgain(
+    SetDevice device,
+    String id,
+    int version,
+    String to,
+  ) async {
+    final last = await _store.read('withdrawal/$to/$id');
+    if (last == null || (_decode(last)! as int) < version) return version;
+    final withdrawals = <int>[
+      for (final key in await _store.list('withdrawal/'))
+        if (key.endsWith('/$id')) _decode((await _store.read(key))!)! as int,
+    ];
+    final held = device.records[id]!;
+    final stamped = sync.withdrawalStamp(
+      shareAgain: true,
+      stateStamp: held.state.stateStamp,
+      withdrawals: withdrawals,
+      nowMs: _clock().millisecondsSinceEpoch,
+      highest: device.highest,
+      r: _random.nextInt(32768),
+    );
+    final stamp = stamped.version;
+    if (stamp == null) {
+      throw StateError('no stamp is left for the record shared again');
+    }
+    held.state = held.state.withStateStamp(stamp);
+    device.highest = stamped.highest;
+    await _saveSet(device);
+    return stamp;
+  }
+
   /// Writes an AXT file of [shared], the app's records shared with
   /// [receiver] now, the key of an app of another user; or, with [receiver]
   /// null, an export of the records its user chose.
@@ -675,7 +1393,7 @@ final class AxtNode {
     List<OutgoingRecord> shared, {
     Uint8List? receiver,
     bool ownUser = false,
-  }) => _store.transaction(() async {
+  }) => _transaction(() async {
     final sharedIds = {
       for (final record in shared)
         if (record.value != null) record.id,
@@ -684,60 +1402,25 @@ final class AxtNode {
     final schemas = <int, TypeDescription>{};
     final manifest = AvroCodec(writer: axtSchema('axt.Manifest'))
         .encodeSingleObject(await _revisedManifest());
+    // A file of a device with a chain begins with it (keys.md, 5.4).
+    for (final message in await _ownChain()) {
+      datums.add(Uint8List.sublistView(message, 10));
+    }
     datums.add(await _sign(Kind.manifest, null, manifest));
     final to = receiver == null ? null : _hex(receiver);
     final ids = <String>{};
     for (final record in shared) {
-      final id = recordKey(record.id);
-      ids.add(id);
-      final value = record.value;
-      final Kind kind;
-      final Uint8List body;
-      Uint8List whole;
-      if (value == null) {
-        kind = Kind.delete;
-        body = whole = Uint8List(0);
-      } else {
-        kind = Kind.data;
-        final type = record.type!;
-        schemas[type.fingerprint] = type;
-        final codec = AvroCodec(writer: type.schema);
-        // The version follows the record whole, whatever goes along.
-        whole = codec.encodeSingleObject(value);
-        body = record.withLinks || ownUser
-            ? whole
-            : codec.encodeSingleObject(
-                withoutLinks(
-                  type.schema,
-                  value,
-                  shared: sharedIds,
-                  ownKeys: {_hex(publicKey)},
-                ),
-              );
-      }
-      await _index(_hex(publicKey), id, value, record.type?.schema);
-      final digest = _hex(crypto.sha256.convert(whole).bytes);
-      var version = await _versionOf(id, digest);
-      final withdrawal = to == null
-          ? null
-          : await _store.read('withdrawal/$to/$id');
-      if (withdrawal != null && (_decode(withdrawal)! as int) >= version) {
-        // Shared again: a version above the withdrawal (shares.md, 6.2).
-        version = await _stamp();
-        await _store.write(
-          'own/$id',
-          _encode({'version': version, 'digest': digest}),
-        );
-      }
-      datums.add(await _sign(kind, RecordRef(record.id, version), body));
-      if (to != null) {
-        // Sending the record again supersedes its last withdrawal.
-        await _store.delete('withdrawal/$to/$id');
-        await _store.write(
-          'sent/$to/$id',
-          _encode({'kind': kind.symbol, 'id': record.id}),
-        );
-      }
+      ids.add(recordKey(record.id));
+      final outgoing = await _outgoing(
+        record,
+        to: to,
+        sharedIds: sharedIds,
+        ownUser: ownUser,
+        schemas: schemas,
+      );
+      if (outgoing == null) continue;
+      final (kind, ref, body) = outgoing;
+      datums.add(await _sign(kind, ref, body));
     }
     if (to != null) {
       for (final key in await _store.list('sent/$to/')) {
@@ -768,6 +1451,11 @@ final class AxtNode {
           key,
           _encode({'kind': 'WITHDRAW', 'id': sent['id']}),
         );
+      }
+    }
+    for (final record in shared) {
+      if (record.value case final value? when record.type != null) {
+        await _addExtensionTypes(record.type!.schema, value, schemas);
       }
     }
     final schemasText = schemas.isEmpty

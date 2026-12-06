@@ -17,12 +17,15 @@ Status: in development; 0.1.0, for AXT 0.1.0, is on [pub.dev](https://pub.dev/pa
 
 ## Conformance
 
-`axt_protocol` conforms to **AXT 0.2.0**. Its CI runs the conformance suite of the
-[AXT 0.2.0 release](https://github.com/paxel/axt/releases/tag/v0.2.0), pinned by its SHA-256 and
-checked against its attestation, against the library's own adapter.
+`axt_protocol` conforms to **AXT 0.2.0**, the version of the specification. Its CI runs the
+conformance suite of the [AXT 0.3.1 release](https://github.com/paxel/axt/releases/tag/v0.3.1),
+whose specification is that of 0.2.0, pinned by its SHA-256 and checked against its attestation,
+against the library's own adapter.
 
-The first release implements the categories every library must implement (`encoding`, `types`,
-`time`, `records`, `manifest`, `keys`, `protocol`, `shares`, `bricks`) and the transport `file`.
+It implements the categories every library must implement (`encoding`, `types`, `time`,
+`records`, `manifest`, `keys`, `protocol`, `shares`, `bricks`), the transports `file` and
+`local`, `sync`, and `qr`: the library builds and checks the text of a QR code; the app draws it
+and runs the camera.
 
 ## Typed classes
 
@@ -34,6 +37,13 @@ in `package:axt_protocol/examples.dart`.
 ## Platforms
 
 Native only: the Dart VM and AOT on Android, iOS and desktop. Flutter web is not supported.
+
+Discovery on the local network (`MdnsDiscovery`, the default of `AxtDiscovery`) sends and receives
+Multicast DNS on `dart:io`. On Android the app holds a `WifiManager.MulticastLock` while it
+discovers or advertises, and declares `CHANGE_WIFI_MULTICAST_STATE`; on iOS it needs the
+entitlement `com.apple.developer.networking.multicast` and declares `_axt._tcp` under
+`NSBonjourServices`. An app can plug in its platform's discovery instead, such as NSD on Android
+or Bonjour on iOS.
 
 ## Licence
 

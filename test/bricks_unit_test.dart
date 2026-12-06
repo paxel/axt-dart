@@ -409,6 +409,18 @@ void main() {
       expect(compile('.')!.hasMatch('\n'), isFalse);
     });
 
+    test('the cache keeps the recently used patterns, up to its bound', () {
+      Description withPattern(String p) =>
+          field('a', 'axt.StringField', text(pattern: p));
+      expect(checkFieldValue(withPattern('x0'), 'x0', 'a'), isNull);
+      for (var i = 1; i <= maxCompiledPatterns + 10; i++) {
+        expect(checkFieldValue(withPattern('x$i'), 'y', 'a'), 'a');
+        // The first pattern stays, as the most recently used.
+        expect(checkFieldValue(withPattern('x0'), 'x0', 'a'), isNull);
+      }
+      expect(compiledPatternCount, maxCompiledPatterns);
+    });
+
     test('a match that reaches a bound takes the value as kept', () {
       final nested = compile('((a{1000}){1000}){1000}')!;
       expect(nested.hasMatch('b'), isTrue);

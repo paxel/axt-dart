@@ -22,9 +22,12 @@ import 'manifest.dart';
 import 'proposals.dart';
 import 'records.dart';
 import 'relation_index.dart';
+import 'local_frames.dart';
+import 'qr.dart';
 import 'sealing.dart' as sealing;
 import 'shares.dart';
 import 'signing.dart';
+import 'sync_adapter.dart' as sync;
 
 /// The categories of `spec/conformance.md`, section 2.1, that the adapter
 /// answers. A category is listed only once all of its vectors pass.
@@ -39,6 +42,9 @@ const List<String> implementedCategories = [
   'file',
   'protocol',
   'shares',
+  'qr',
+  'local',
+  'sync',
 ];
 
 /// Categories under construction that a local run asks for too, with
@@ -138,6 +144,10 @@ final Map<String, _Operation> _operations = {
   'contact_key': _contactKey,
   'resend_after_removal': _resendAfterRemoval,
   'session': _session,
+  'parse_qr': _parseQr,
+  'qr_text': _qrText,
+  'hello_frame': _helloFrame,
+  'connection': _connection,
   'receive': _apply,
   'take_version': _takeVersion,
   'owed': _owed,
@@ -148,6 +158,16 @@ final Map<String, _Operation> _operations = {
   'shared_value': _sharedValue,
   'owner': _owner,
   'proposer': _proposer,
+  'next_stamp': (input) async => sync.nextStampOp(input),
+  'change': (input) async => sync.changeOp(input, _bytes),
+  'merge': (input) async => sync.mergeOp(input),
+  'deleted': (input) async => sync.deletedOp(input),
+  'begin_stamping': (input) async => sync.beginStampingOp(input),
+  'stale': (input) async => sync.staleOp(input),
+  'pass_version': (input) async => sync.passVersionOp(input),
+  'withdrawal_stamp': (input) async => sync.withdrawalStampOp(input),
+  'shown': (input) async => sync.shownOp(input, _bytes),
+  'siblings': (input) async => sync.siblingsOp(input, _bytes),
 };
 
 /// The zone rules of the vectors: the IANA time zone database 2026e.
@@ -1500,4 +1520,74 @@ Future<Map<String, Object?>> _proposer(Map<String, Object?> input) async {
     }
   }
   return {'steps': out};
+}
+
+Future<Map<String, Object?>> _parseQr(Map<String, Object?> input) async {
+  final p = await QrPayload.parse(input['text']! as String);
+  final encryptionKey = p.encryptionKey;
+  final local = p.local;
+  final relay = p.relay;
+  return _accept({
+    'payload': {
+      'signing_key': _hex(p.signingKey),
+      'encryption_key': encryptionKey == null ? null : _hex(encryptionKey),
+      'local': local == null
+          ? null
+          : {
+              'addresses': [for (final a in local.addresses) _hex(a)],
+              'port': local.port,
+            },
+      'relay': relay == null
+          ? null
+          : {'url': relay.url, 'mailbox': _hex(relay.mailbox)},
+      'join': p.join,
+    },
+  });
+}
+
+Future<Map<String, Object?>> _qrText(Map<String, Object?> input) async =>
+    _accept({'text': qrTextOf(_bytes(input['payload']))});
+
+ConnectionRole _role(Object? role) => switch (role) {
+  'client' => ConnectionRole.client,
+  'server' => ConnectionRole.server,
+  _ => throw _BadRequest('role $role is neither client nor server'),
+};
+
+Future<Map<String, Object?>> _helloFrame(Map<String, Object?> input) async =>
+    _accept({
+      'frame': _hex(
+        await helloFrame(
+          _bytes(input['seed']),
+          _role(input['role']),
+          _bytes(input['certificate_sha256']),
+        ),
+      ),
+    });
+
+Future<Map<String, Object?>> _connection(Map<String, Object?> input) async {
+  final expected = input['expected_key'];
+  final session = ConnectionSession(
+    role: _role(input['role']),
+    certificateSha256: _bytes(input['certificate_sha256']),
+    expectedKey: expected == null ? null : _bytes(expected),
+  );
+  final steps = <ConnectionStep>[];
+  for (final frame in input['frames']! as List<Object?>) {
+    steps.addAll(await session.receive(_bytes(frame)));
+    if (session.closed) break;
+  }
+  steps.addAll(session.end());
+  return {
+    'steps': [
+      for (final step in steps)
+        switch (step) {
+          Opened() => 'open',
+          MessageTaken() => 'message',
+          Pinged() => 'ping',
+          TooLarge() => 'too_large',
+          Closed() => 'close',
+        },
+    ],
+  };
 }
