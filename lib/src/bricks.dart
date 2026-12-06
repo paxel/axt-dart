@@ -586,16 +586,30 @@ void _placeholder(Map<String, Object?> value, String k) {
   }
 }
 
+/// The most patterns kept compiled; the least recently used goes first.
+const int maxCompiledPatterns = 256;
+
 final Map<String, IRegexp?> _patterns = {};
 
-IRegexp? _compile(String pattern) => _patterns.putIfAbsent(
-  pattern,
-  () => compileIRegexp(
+/// The compiled [pattern], from a cache bounded by [maxCompiledPatterns]:
+/// patterns come from other apps, which could otherwise fill the memory.
+IRegexp? _compile(String pattern) {
+  if (_patterns.containsKey(pattern)) {
+    final compiled = _patterns.remove(pattern);
+    return _patterns[pattern] = compiled;
+  }
+  if (_patterns.length == maxCompiledPatterns) {
+    _patterns.remove(_patterns.keys.first);
+  }
+  return _patterns[pattern] = compileIRegexp(
     pattern,
     maxBytes: limit('metadata.pattern'),
     maxQuantifier: limit('metadata.pattern_quantifier'),
-  ),
-);
+  );
+}
+
+/// How many patterns are kept compiled, for tests.
+int get compiledPatternCount => _patterns.length;
 
 bool _ucum(String code) =>
     code.isNotEmpty && code.codeUnits.every((c) => c >= 0x21 && c <= 0x7e);

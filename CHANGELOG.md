@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.3.0]
 
+### Fixed
+- The patterns of other apps' descriptions are kept compiled up to a bound, so a peer cannot make the app's memory grow without end ([axtdrt-1026](https://github.com/paxel/axt-dart/issues/35)).
+
 ### Internal
 - The conformance suite is that of AXT v0.3.1, whose specification is still 0.2.0 ([axtdrt-1025](https://github.com/paxel/axt-dart/issues/34)).
 - avro ^0.3.0 → ^0.4.0, coverage 1.16.1 → 1.16.2 ([axtdrt-1024](https://github.com/paxel/axt-dart/issues/30)).
