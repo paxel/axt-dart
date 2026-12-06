@@ -12,7 +12,8 @@ import 'package:test/test.dart';
 
 import 'connection_test.dart' show App, loopback;
 import 'key_fixtures.dart';
-import 'node_test.dart' show MemoryStore, manifest, memo;
+import 'node_test.dart'
+    show MemoryStore, manifest, memo, note, recordTarget, relation;
 
 const Duration _wait = Duration(seconds: 20);
 
@@ -393,5 +394,56 @@ void main() {
       app.node.create(id, memo, {'text': '', 'note': ''}),
       throwsStateError,
     );
+  });
+
+  test('the steps of the user are checked against the state', () async {
+    final app = await open(a, 'Notes');
+    final id = newRecordId();
+    await expectLater(
+      app.node.create('no uuid', memo, const {'text': '', 'note': ''}),
+      throwsArgumentError,
+    );
+    await expectLater(
+      app.node.change(id, const {'text': '', 'note': ''}),
+      throwsStateError,
+    );
+    await expectLater(app.node.delete(id), throwsStateError);
+    await app.node.create(id, memo, const {'text': 'x', 'note': ''});
+    await expectLater(app.node.undelete(id), throwsStateError);
+  });
+
+  test('a change of a type the app does not read uses the description '
+      'the set holds, and a list changes per element', () async {
+    final store = MemoryStore();
+    final node = await AxtNode.open(
+      store: store,
+      signingSeed: a.seed,
+      manifest: manifest('Notes'),
+    );
+    final id = newRecordId();
+    final target = newRecordId();
+    await node.create(id, note, {'text': 'one', 'links': <Object?>[]});
+    final link = relation(newRecordId(), recordTarget(target, null));
+    await node.change(id, {
+      'text': 'one',
+      'links': [link],
+    });
+    final device = await SetDevice.fromSnapshot(a.seed, store.data['set']!);
+    final fields = device.records[id]!.state.fields.keys;
+    expect(fields.where((f) => f.startsWith('links/')), hasLength(1));
+  });
+
+  test('a record of the set given as deleted goes as its state is', () async {
+    final app = await open(a, 'Notes');
+    final other = await open(c, 'Other');
+    final id = newRecordId();
+    final value = {'text': 'one', 'note': 'n'};
+    await app.node.create(id, memo, value);
+    final file = await app.node.writeFile([
+      OutgoingRecord.deleted(id),
+    ], receiver: c.public);
+    final message = await sent(other, file, id);
+    expect(message.kind, Kind.data);
+    expect(message.value, value);
   });
 }
