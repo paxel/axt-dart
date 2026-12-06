@@ -356,6 +356,35 @@ void joinTests() {
     await otherListener.close();
   });
 
+  test('the files of a device of a set begin with its chain', () async {
+    final member = await app(a, 'Notes');
+    final device = await app(b, 'Notes');
+    final (_, nearEvents, far, farEvents, listener) = await scan(
+      member,
+      device,
+    );
+    await next<JoinRequested>(farEvents);
+    await far.acceptJoin();
+    await next<Joined>(nearEvents);
+    await listener.close();
+
+    final other = await app(c, 'Other');
+    final fromDevice = await other.node.inspect(
+      await device.node.writeFile(const [], receiver: c.public),
+    );
+    expect(fromDevice.file.chain, hasLength(1));
+    await other.node.apply(
+      fromDevice,
+      acceptSender: true,
+      onRecord: other.handlers.onRecord,
+      currentValue: other.handlers.currentValue,
+    );
+    final fromMember = await other.node.inspect(
+      await member.node.writeFile(const [], receiver: c.public),
+    );
+    expect(fromMember.firstContact, isFalse);
+  });
+
   test('a declined join reaches the new device', () async {
     final member = await app(a, 'Notes');
     final device = await app(b, 'Notes');

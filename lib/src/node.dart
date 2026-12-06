@@ -1040,6 +1040,10 @@ final class AxtNode {
     final schemas = <int, TypeDescription>{};
     final manifest = AvroCodec(writer: axtSchema('axt.Manifest'))
         .encodeSingleObject(await _revisedManifest());
+    // A file of a device with a chain begins with it (keys.md, 5.4).
+    for (final message in await _ownChain()) {
+      datums.add(Uint8List.sublistView(message, 10));
+    }
     datums.add(await _sign(Kind.manifest, null, manifest));
     final to = receiver == null ? null : _hex(receiver);
     final ids = <String>{};
