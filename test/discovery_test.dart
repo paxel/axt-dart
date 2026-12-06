@@ -140,6 +140,39 @@ void main() {
     expect(flood.length, lessThanOrEqualTo(MdnsCollector.maxApps));
   });
 
+  test('queries for the instance and its host are answered', () {
+    DnsMessage ask(String name, int type) => roundTrip(
+      DnsMessage(
+        response: false,
+        questions: [(name: name, type: type)],
+      ).encode(),
+    );
+    final srv = roundTrip(
+      advert('Kitchen').answer(ask('kitchen._axt._tcp.local', 33))!,
+    );
+    expect({for (final r in srv.answers) r.type}, {33, 16, 1});
+    final host = roundTrip(
+      advert('Kitchen').answer(ask('axt-0a1b2c.local', 1))!,
+    );
+    expect([for (final r in host.answers) r.type], [1]);
+  });
+
+  test('IPv6 addresses of a host are collected', () {
+    final v6 = InternetAddress('fe80::1');
+    final message = DnsMessage(
+      response: true,
+      answers: [
+        ...roundTrip(advert('A').announcement()).answers,
+        DnsRecord('axt-0a1b2c.local', 28, 120, v6.rawAddress),
+      ],
+    );
+    expect(MdnsCollector().take(message).single.addresses, [address, v6]);
+  });
+
+  test('a name with a label above 63 bytes is refused', () {
+    expect(() => dnsName('${'x' * 64}.local'), throwsArgumentError);
+  });
+
   test('an instance name above 63 bytes is refused', () {
     expect(() => advert('x' * 64), throwsArgumentError);
   });
