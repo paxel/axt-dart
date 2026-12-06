@@ -17,6 +17,36 @@ import 'node_test.dart'
 
 const Duration _wait = Duration(seconds: 20);
 
+/// org.example.Memo in version 2, with an optional mood.
+final TypeDescription memoV2 = TypeDescription.fromJson({
+  'name': 'memo',
+  'doc': 'A memo.',
+  'texts': <String, Object?>{},
+  'kind': {
+    'axt.ObjectField': {
+      'name': 'org.example.Memo',
+      'version': 2,
+      'fields': [
+        for (final name in ['text', 'note'])
+          {
+            'name': name,
+            'doc': 'The $name.',
+            'texts': <String, Object?>{},
+            'required': true,
+            'kind': {'axt.StringField': <String, Object?>{}},
+          },
+        {
+          'name': 'mood',
+          'doc': 'The mood.',
+          'texts': <String, Object?>{},
+          'required': false,
+          'kind': {'axt.StringField': <String, Object?>{}},
+        },
+      ],
+    },
+  },
+});
+
 void main() {
   late TestKey a, b, c;
   setUpAll(() async {
@@ -539,34 +569,6 @@ void main() {
 
   test('a change of a record of an earlier version of its type takes the '
       'latest version the set holds', () async {
-    final memo2 = TypeDescription.fromJson({
-      'name': 'memo',
-      'doc': 'A memo.',
-      'texts': <String, Object?>{},
-      'kind': {
-        'axt.ObjectField': {
-          'name': 'org.example.Memo',
-          'version': 2,
-          'fields': [
-            for (final name in ['text', 'note'])
-              {
-                'name': name,
-                'doc': 'The $name.',
-                'texts': <String, Object?>{},
-                'required': true,
-                'kind': {'axt.StringField': <String, Object?>{}},
-              },
-            {
-              'name': 'mood',
-              'doc': 'The mood.',
-              'texts': <String, Object?>{},
-              'required': false,
-              'kind': {'axt.StringField': <String, Object?>{}},
-            },
-          ],
-        },
-      },
-    });
     final store = MemoryStore();
     final node = await AxtNode.open(
       store: store,
@@ -576,7 +578,7 @@ void main() {
     final other = await open(c, 'Other');
     final first = newRecordId();
     await node.create(first, memo, {'text': 'one', 'note': 'n'});
-    await node.create(newRecordId(), memo2, {
+    await node.create(newRecordId(), memoV2, {
       'text': 'two',
       'note': 'n',
       'mood': 'calm',
@@ -594,6 +596,26 @@ void main() {
     final fingerprint = SingleObjectHeader.parse(
       Uint8List.sublistView(message.envelope.body),
     ).fingerprint;
-    expect(fingerprint, memo2.fingerprint);
+    expect(fingerprint, memoV2.fingerprint);
+  });
+
+  test('a record with a field of a later version than the app writes is '
+      'not sent (sync.md, section 5.1)', () async {
+    final app = await open(a, 'Notes');
+    final other = await open(c, 'Other');
+    final id = newRecordId();
+    await app.node.create(id, memoV2, {
+      'text': 'one',
+      'note': 'n',
+      'mood': 'calm',
+    });
+    final file = await app.node.writeFile([
+      OutgoingRecord.deleted(id),
+    ], receiver: c.public);
+    final preview = await other.node.inspect(file);
+    expect(
+      preview.file.records.where((m) => m.envelope.record!.id == id),
+      isEmpty,
+    );
   });
 }
