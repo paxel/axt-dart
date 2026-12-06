@@ -758,12 +758,15 @@ final class AxtNode {
     required Future<Map<String, Object?>?> Function(String sender, String id)
     currentValue,
   }) async {
+    final forwards = <_ToSibling>[];
     final result = await _applyFile(
       preview,
       onRecord,
       currentValue,
       acceptSender,
+      forwards,
     );
+    _toSiblings(forwards);
     if (result.removedFromSet) _endForRemoval();
     return result;
   }
@@ -774,14 +777,55 @@ final class AxtNode {
     Future<Map<String, Object?>?> Function(String sender, String id)
     currentValue,
     bool acceptSender,
+    List<_ToSibling> forwards,
   ) => _transaction(() async {
     final file = preview.file;
     final wasRemoved = await isRemoved();
     final own = await _takeOwnChanges(file.chain);
     final removed = own.removed && !wasRemoved;
+    final key = preview.sender;
+    final set = await _ownSet();
+    if (key == _hex(publicKey) ||
+        set.current.contains(key) ||
+        set.removed.contains(key)) {
+      // A file of the app's own set (sync.md, section 13.4).
+      final results = <FileRecordResult>[];
+      forwards.addAll(
+        await _setStep((device, _) async {
+          final before = {
+            for (final MapEntry(:key, :value) in device.records.entries)
+              key: value.state,
+          };
+          final out = <Uint8List>[];
+          for (final m in file.records) {
+            final ref = m.envelope.record!;
+            var taken = false;
+            if (m.envelope.kind == Kind.data) {
+              final fingerprint = SingleObjectHeader.parse(m.envelope.body)
+                  .fingerprint;
+              final (made, sent) = await device.fileRecord(
+                m.bytes,
+                file.schemas[fingerprint]!.schemaText,
+              );
+              taken = made;
+              out.addAll(sent);
+            }
+            results.add(
+              FileRecordResult(
+                ref.id,
+                ref.version,
+                taken ? 'APPLIED' : 'IGNORED',
+              ),
+            );
+          }
+          await _tellApp(device, before, onRecord);
+          return out;
+        }),
+      );
+      return FileResult(true, results, removedFromSet: removed);
+    }
     final receiver = await _receiver();
     await receiver.receiveChain(file.chain);
-    final key = preview.sender;
     if (receiver.stateOf(key) == KeyState.unknown) {
       if (!acceptSender) {
         return FileResult(false, const [], removedFromSet: removed);
@@ -841,6 +885,25 @@ final class AxtNode {
       current: current,
       policy: _policy,
     );
+    // What the app took from the file goes on to its siblings (sync.md,
+    // section 24.2).
+    for (final message in file.chain) {
+      forwards.addAll(await _takeOfOther(message, null, file: true));
+    }
+    if (file.manifestMessage case final manifest?) {
+      forwards.addAll(await _takeOfOther(manifest, null, file: true));
+    }
+    for (final (i, result) in results.indexed) {
+      if (result.applied == null) continue;
+      final message = file.records[i];
+      final text = message.envelope.kind == Kind.data
+          ? file
+                .schemas[SingleObjectHeader.parse(message.envelope.body)
+                    .fingerprint]!
+                .schemaText
+          : null;
+      forwards.addAll(await _takeOfOther(message.bytes, text, file: true));
+    }
     for (final result in results) {
       final applied = result.applied;
       if (applied == null) continue;

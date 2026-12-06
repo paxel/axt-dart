@@ -68,6 +68,7 @@ final class CheckedFile {
     required this.chain,
     required this.manifest,
     required this.records,
+    this.manifestMessage,
   });
 
   /// The key in `axt.sender`.
@@ -82,6 +83,9 @@ final class CheckedFile {
 
   /// The body of its `MANIFEST`, or null.
   final Uint8List? manifest;
+
+  /// Its `MANIFEST` as a live message, or null.
+  final Uint8List? manifestMessage;
 
   /// Its record messages, `DATA`, `DELETE` and `WITHDRAW`.
   final List<FileMessage> records;
@@ -164,6 +168,7 @@ Future<CheckedFile> checkFile(Uint8List file) async {
   }
   final chain = <Uint8List>[];
   Uint8List? manifest;
+  Uint8List? manifestMessage;
   final records = <FileMessage>[];
   for (final datum in container.datums) {
     final message = _asLiveMessage(datum);
@@ -226,6 +231,7 @@ Future<CheckedFile> checkFile(Uint8List file) async {
     }
     if (kind == Kind.manifest) {
       manifest = envelope.body;
+      manifestMessage = message;
     } else {
       records.add(FileMessage(envelope, message));
     }
@@ -236,6 +242,7 @@ Future<CheckedFile> checkFile(Uint8List file) async {
     chain: chain,
     manifest: manifest,
     records: records,
+    manifestMessage: manifestMessage,
   );
 }
 

@@ -752,4 +752,51 @@ void main() {
     );
     expect(result.records.single.result, 'DUPLICATE');
   });
+
+  test('a file of another app read on one device reaches the other device '
+      'of the set', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    final other = await open(c, 'Other');
+    await join(first, second);
+    final id = newRecordId();
+    final file = await other.node.writeFile([
+      OutgoingRecord(id, memo, {'text': 'filed', 'note': ''}),
+    ], receiver: a.public);
+    await first.node.apply(
+      await first.node.inspect(file),
+      acceptSender: true,
+      onRecord: first.handlers.onRecord,
+      currentValue: first.handlers.currentValue,
+    );
+    final (near, _, _, ended) = await connect(first, second);
+    await until(() => second.data.containsKey(id));
+    expect(second.changes.single.sender, c.hex);
+    expect(second.data[id], {'text': 'filed', 'note': ''});
+    await near.close();
+    await ended;
+  });
+
+  test('a file of a sibling brings its records of the set before sibling '
+      'sync does', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    await join(first, second);
+    final id = newRecordId();
+    final value = {'text': 'early', 'note': ''};
+    await second.node.create(id, memo, value);
+    final file = await second.node.writeFile([
+      OutgoingRecord(id, memo, value),
+      OutgoingRecord.deleted(newRecordId()),
+    ]);
+    final result = await first.node.apply(
+      await first.node.inspect(file),
+      acceptSender: false,
+      onRecord: first.handlers.onRecord,
+      currentValue: first.handlers.currentValue,
+    );
+    expect([for (final r in result.records) r.result], ['APPLIED', 'IGNORED']);
+    expect(first.data[id], value);
+    expect(first.changes.single.sender, a.hex);
+  });
 }
