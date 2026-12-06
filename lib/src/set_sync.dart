@@ -189,22 +189,19 @@ extension _SetSync on AxtNode {
                 as Map<String, Object?>;
       }
     }
-    final Applied applied;
-    try {
-      applied = applyRecordMessage(
-        held: held,
-        current: held?.state == HeldState.there
-            ? await currentValue(sender, ref.id)
-            : null,
-        kind: recordKind,
-        version: ref.version,
-        policy: _policy,
-        type: type,
-        value: value,
-      );
-    } on AxtException {
-      return;
-    }
+    // Only a message that the answering device took is forwarded, so its
+    // type and version pass here too.
+    final applied = applyRecordMessage(
+      held: held,
+      current: held?.state == HeldState.there
+          ? await currentValue(sender, ref.id)
+          : null,
+      kind: recordKind,
+      version: ref.version,
+      policy: _policy,
+      type: type,
+      value: value,
+    );
     final reader = type == null ? null : _readers[type];
     await _keepRecord(
       sender,

@@ -723,6 +723,11 @@ void main() {
     final second = await open(b, 'Notes');
     final other = await open(c, 'Other');
     await join(first, second);
+    // The other app is a set of two devices: its chain goes on too.
+    await join(
+      other,
+      await open(await TestKey.named('other app two'), 'Other'),
+    );
     final id = newRecordId();
     await sendLive(other, first, [
       OutgoingRecord(id, memo, {'text': 'from c', 'note': ''}),
@@ -730,7 +735,7 @@ void main() {
     expect(first.data[id], {'text': 'from c', 'note': ''});
 
     final a2 = await reopen(a, first);
-    final (near, _, _, ended) = await connect(a2, second);
+    var (near, _, _, ended) = await connect(a2, second);
     await until(() => second.data.containsKey(id));
     final change = second.changes.single;
     expect(change.sender, c.hex);
@@ -740,10 +745,19 @@ void main() {
     await near.close();
     await ended;
 
+    // A later version of the record follows.
+    await sendLive(other, a2, [
+      OutgoingRecord(id, memo, {'text': 'again', 'note': ''}),
+    ]);
+    (near, _, _, ended) = await connect(a2, second);
+    await until(() => second.data[id]?['text'] == 'again');
+    await near.close();
+    await ended;
+
     // The record is one the second device has when the other app sends it
     // there itself.
     final file = await other.node.writeFile([
-      OutgoingRecord(id, memo, {'text': 'from c', 'note': ''}),
+      OutgoingRecord(id, memo, {'text': 'again', 'note': ''}),
     ], receiver: b.public);
     final result = await second.node.apply(
       await second.node.inspect(file),
@@ -783,6 +797,8 @@ void main() {
     final first = await open(a, 'Notes');
     final second = await open(b, 'Notes');
     await join(first, second);
+    await first.node.create(newRecordId(), memo, {'text': 'own', 'note': ''});
+    first.changes.clear();
     final id = newRecordId();
     final value = {'text': 'early', 'note': ''};
     await second.node.create(id, memo, value);
