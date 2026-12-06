@@ -98,6 +98,13 @@ final class JoinRejected extends ConnectionEvent {
   final String reason;
 }
 
+/// Another device of the set removed the app's own key: the app signs
+/// nothing more and the connection ends (`spec/keys.md`, section 5.3).
+/// [AxtNode.isRemoved] answers true from now on.
+final class RemovedFromSet extends ConnectionEvent {
+  const RemovedFromSet();
+}
+
 /// The connection ended; no event follows.
 final class ConnectionEnded extends ConnectionEvent {
   const ConnectionEnded(this.reason);
@@ -218,6 +225,10 @@ final class AxtConnection {
   Future<void> _opened(Uint8List key) async {
     _peer = key;
     final node = _node;
+    if (await node.isRemoved()) {
+      await _close('this device was removed from its set');
+      return;
+    }
     final receiver = await node._receiver();
     final own = await node._ownSet();
     final hex = _hex(key);
@@ -449,6 +460,7 @@ final class AxtConnection {
   Future<void> _process(Uint8List message) async {
     final live = _live!;
     final node = _node;
+    if (await _ownChange(message)) return;
     final hadManifest = live.hasPeerManifest;
     final received = await node._store.transaction(() async {
       final receiver = await node._receiver();
@@ -482,6 +494,32 @@ final class AxtConnection {
       _local.send(ack);
     }
     if (received.close) await _close('the other app is a removed key');
+  }
+
+  /// Takes [message] for the app's own set if it is an addition or a
+  /// removal of it; gives whether it was.
+  Future<bool> _ownChange(Uint8List message) async {
+    final Envelope envelope;
+    try {
+      envelope = decodeMessage(message);
+    } on AxtException {
+      return false;
+    }
+    if (envelope.kind != Kind.deviceAdd && envelope.kind != Kind.deviceRemove) {
+      return false;
+    }
+    final node = _node;
+    final own = await node._store.transaction(
+      () => node._takeOwnChanges([message]),
+    );
+    if (own.removed) {
+      _events.add(const RemovedFromSet());
+      // A removed device sends nothing more, not even the acknowledgements.
+      await _local.close();
+      await _end('this device was removed from its set');
+      return true;
+    }
+    return own.ofSet.isNotEmpty;
   }
 
   /// The user accepted the key of a first contact

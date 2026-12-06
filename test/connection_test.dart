@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:avro/avro.dart';
 import 'package:axt_protocol/axt_protocol.dart';
+import 'package:axt_protocol/src/envelope.dart' show Kind, axtSchema;
+import 'package:axt_protocol/src/local_connection.dart';
 import 'package:test/test.dart';
 
 import 'key_fixtures.dart';
@@ -31,6 +34,7 @@ final loopback = InternetAddress.loopbackIPv4;
 
 void main() {
   group('join', joinTests);
+  group('removal', removalTests);
   late TestKey a, b;
   setUpAll(() async {
     a = await TestKey.named('connection a');
@@ -423,4 +427,110 @@ void joinTests() {
     );
     await again.close();
   });
+}
+
+void removalTests() {
+  late TestKey a, b;
+  setUpAll(() async {
+    a = await TestKey.named('removal member');
+    b = await TestKey.named('removal device');
+  });
+
+  test(
+    'a device whose key another device removed signs nothing more',
+    () async {
+      final member = App(
+        await AxtNode.open(
+          store: MemoryStore(),
+          signingSeed: a.seed,
+          manifest: manifest('Notes'),
+          readers: [memo],
+        ),
+        MemoryStore(),
+      );
+      final deviceStore = MemoryStore();
+      final device = App(
+        await AxtNode.open(
+          store: deviceStore,
+          signingSeed: b.seed,
+          manifest: manifest('Notes'),
+          readers: [memo],
+        ),
+        deviceStore,
+      );
+      // The two join.
+      final listener = await member.node.listen(
+        handlers: member.handlers,
+        address: loopback,
+        join: true,
+      );
+      final accepted = listener.connections.first;
+      final near = await device.node.connectToCode(
+        listener.code,
+        handlers: device.handlers,
+        join: true,
+      );
+      final far = await accepted;
+      final nearEvents = StreamIterator(near.events);
+      final farEvents = StreamIterator(far.events);
+      while (await farEvents.moveNext()) {
+        if (farEvents.current is JoinRequested) break;
+      }
+      await far.acceptJoin();
+      while (await nearEvents.moveNext()) {
+        if (nearEvents.current is Joined) break;
+      }
+      await near.close();
+      await listener.close();
+      expect(await device.node.isRemoved(), isFalse);
+
+      // The member removes the device and sends the removal in a connection.
+      final removal = await signedMessage(
+        a,
+        Kind.deviceRemove,
+        AvroCodec(writer: axtSchema('axt.DeviceRemove'))
+            .encodeSingleObject({'device': b.public}),
+      );
+      final listen = await device.node.listen(
+        handlers: device.handlers,
+        address: loopback,
+      );
+      final incoming = listen.connections.first;
+      final raw = await LocalConnection.connect(
+        addresses: [loopback],
+        port: listen.port,
+        seed: a.seed,
+      );
+      final rawEvents = StreamIterator(raw.events);
+      await rawEvents.moveNext();
+      final atDevice = StreamIterator((await incoming).events);
+      raw.send(removal);
+      var removed = false;
+      while (await atDevice.moveNext().timeout(const Duration(seconds: 10))) {
+        if (atDevice.current is RemovedFromSet) removed = true;
+      }
+      expect(removed, isTrue);
+      expect(await device.node.isRemoved(), isTrue);
+      await expectLater(
+        device.node.connect(
+          addresses: [loopback],
+          port: listen.port,
+          handlers: device.handlers,
+        ),
+        throwsA(
+          isA<AxtException>().having(
+            (e) => e.code,
+            'code',
+            ErrorCode.deviceRejected,
+          ),
+        ),
+      );
+      await expectLater(
+        device.node.writeFile(const []),
+        throwsA(isA<AxtException>()),
+      );
+      await raw.close();
+      await listen.close();
+    },
+  );
 }

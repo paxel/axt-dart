@@ -27,6 +27,7 @@ export 'src/node.dart'
         PeerConnected,
         RecordHandlers,
         RecordsAcknowledged,
+        RemovedFromSet,
         FilePreview,
         FileResult,
         Link,

@@ -170,7 +170,11 @@ final class FilePreview {
 
 /// What [AxtNode.apply] did with a file.
 final class FileResult {
-  const FileResult(this.accepted, this.records);
+  const FileResult(this.accepted, this.records, {this.removedFromSet = false});
+
+  /// Whether the file removed the app's own key from its set: the app is
+  /// in the removed state of [AxtNode.isRemoved] now.
+  final bool removedFromSet;
 
   /// Whether the sender was known or accepted, so that records were applied.
   final bool accepted;
@@ -384,6 +388,14 @@ final class AxtNode {
     return {..._manifest, 'revision': revision};
   }
 
+  /// Whether another device of the app's set removed the app's own key
+  /// (`spec/keys.md`, section 5.3). The app then signs nothing more: every
+  /// call that would sign throws [AxtException] `DEVICE_REJECTED`, so it
+  /// neither listens nor connects nor writes files. Its state stays; to
+  /// come back, the app opens the library with a new signing key and joins
+  /// again.
+  Future<bool> isRemoved() async => await _store.read('removed') != null;
+
   /// Listens on the local network on [address] (all IPv4 addresses when
   /// null) and [port] (0: one of the system's choice), with a certificate
   /// made for this time of listening. With [discovery] and [instance], it
@@ -402,6 +414,7 @@ final class AxtNode {
     String? instance,
     bool join = false,
   }) async {
+    await _checkNotRemoved();
     final local = await LocalListener.bind(
       address: address ?? InternetAddress.anyIPv4,
       port: port,
@@ -464,16 +477,19 @@ final class AxtNode {
     required int port,
     required RecordHandlers handlers,
     Uint8List? expectedKey,
-  }) async => AxtConnection._(
-    this,
-    await LocalConnection.connect(
-      addresses: addresses,
-      port: port,
-      seed: _seed,
-      expectedKey: expectedKey,
-    ),
-    handlers,
-  );
+  }) async {
+    await _checkNotRemoved();
+    return AxtConnection._(
+      this,
+      await LocalConnection.connect(
+        addresses: addresses,
+        port: port,
+        seed: _seed,
+        expectedKey: expectedKey,
+      ),
+      handlers,
+    );
+  }
 
   /// Connects to the app of a scanned [code] on the local network.
   ///
@@ -505,6 +521,7 @@ final class AxtNode {
         join ? 'not a join code' : 'a join code, and no join was asked for',
       );
     }
+    await _checkNotRemoved();
     if (join && (await _ownChain()).isNotEmpty) {
       throw StateError('the app is in a device set already');
     }
@@ -578,11 +595,16 @@ final class AxtNode {
     currentValue,
   }) => _store.transaction(() async {
     final file = preview.file;
+    final wasRemoved = await isRemoved();
+    final own = await _takeOwnChanges(file.chain);
+    final removed = own.removed && !wasRemoved;
     final receiver = await _receiver();
     await receiver.receiveChain(file.chain);
     final key = preview.sender;
     if (receiver.stateOf(key) == KeyState.unknown) {
-      if (!acceptSender) return const FileResult(false, []);
+      if (!acceptSender) {
+        return FileResult(false, const [], removedFromSet: removed);
+      }
       receiver.senders.add(KnownSender(key, current: {key}));
     }
     await _saveSenders(receiver);
@@ -594,7 +616,7 @@ final class AxtNode {
             message.envelope.record!.version,
             'SENDER_REMOVED',
           ),
-      ]);
+      ], removedFromSet: removed);
     }
     final sender = receiver.currentSenderOf(key)!.name;
     // Kept for the extensions of these types that go on with the app's own
@@ -652,7 +674,7 @@ final class AxtNode {
         onRecord,
       );
     }
-    return FileResult(true, results);
+    return FileResult(true, results, removedFromSet: removed);
   });
 
   /// What the app holds of the record [id] of [sender], or null.
@@ -897,6 +919,7 @@ final class AxtNode {
     RecordRef? record,
     Uint8List body,
   ) async {
+    await _checkNotRemoved();
     final unsigned = encodeMessage(
       Envelope(
         kind: kind,

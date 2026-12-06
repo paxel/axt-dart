@@ -32,6 +32,60 @@ extension _OwnSet on AxtNode {
     );
   }
 
+  /// Applies the additions and removals of the app's own set among
+  /// [messages] by `spec/keys.md`, section 5.5, and keeps those applied in
+  /// its chain. Gives the messages that were of its set, and whether they
+  /// removed the app's own key.
+  Future<({Set<Uint8List> ofSet, bool removed})> _takeOwnChanges(
+    List<Uint8List> messages,
+  ) async {
+    final own = _hex(publicKey);
+    final chain = await _ownChain();
+    final receiver = DeviceSetReceiver(
+      senders: [
+        KnownSender(own, current: {own}),
+      ],
+    );
+    await receiver.receiveChain(chain);
+    bool ofSet(DeviceChange change) => receiver.senders.any(
+      (s) =>
+          (s.current.contains(own) || s.removed.contains(own)) &&
+          [
+            _hex(change.signer),
+            _hex(change.device),
+          ].any((k) => s.current.contains(k) || s.removed.contains(k)),
+    );
+    final relevant = <Uint8List>[];
+    for (final message in messages) {
+      try {
+        if (ofSet(DeviceChange.decode(message))) relevant.add(message);
+      } on AxtException {
+        continue;
+      }
+    }
+    if (relevant.isEmpty) return (ofSet: <Uint8List>{}, removed: false);
+    final outcome = await receiver.receiveChain(relevant);
+    final applied = [
+      for (var i = 0; i < relevant.length; i++)
+        if (outcome.results[i] == ChangeResult.applied) relevant[i],
+    ];
+    if (applied.isNotEmpty) await _saveOwnChain([...chain, ...applied]);
+    final removed = receiver.stateOf(own) == KeyState.removed;
+    if (removed) await _store.write('removed', _encode(true));
+    return (ofSet: relevant.toSet(), removed: removed);
+  }
+
+  /// Throws when the app's own key was removed from its set: a removed
+  /// device signs nothing more (`spec/keys.md`, section 5.3).
+  Future<void> _checkNotRemoved() async {
+    if (await _store.read('removed') != null) {
+      throw const AxtException(
+        ErrorCode.deviceRejected,
+        'this device was removed from its set and signs nothing more',
+      );
+    }
+  }
+
   /// The chain to send first to the app of [peer]: the whole chain in each
   /// of the first three connections with it after the chain last grew
   /// (`spec/protocol.md`, section 3.3), empty otherwise.
