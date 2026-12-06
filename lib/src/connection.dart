@@ -114,6 +114,9 @@ final class ConnectionEnded extends ConnectionEvent {
 
 /// The app's handlers of the records it receives in a connection, as in
 /// [AxtNode.apply].
+///
+/// They run inside the library's transaction, one message at a time: a
+/// handler that awaits a method of the same connection waits for itself.
 typedef RecordHandlers = ({
   Future<void> Function(RecordChange change) onRecord,
   Future<Map<String, Object?>?> Function(String sender, String id) currentValue,

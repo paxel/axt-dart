@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -39,6 +40,17 @@ final class MemoryStore implements AxtStore {
       data = before;
       rethrow;
     }
+  }
+}
+
+/// A [MemoryStore] that counts its transactions.
+final class CountingStore extends MemoryStore {
+  int transactions = 0;
+
+  @override
+  Future<T> transaction<T>(Future<T> Function() body) {
+    transactions++;
+    return super.transaction(body);
   }
 }
 
@@ -280,6 +292,39 @@ void main() {
     );
     expect(store.data, isEmpty);
   });
+
+  test(
+    'a call started in onRecord after its end has its own transaction',
+    () async {
+      final sender = await AxtNode.open(
+        store: MemoryStore(),
+        signingSeed: a.seed,
+        manifest: manifest('Sender'),
+      );
+      final store = CountingStore();
+      final reader = await AxtNode.open(
+        store: store,
+        signingSeed: b.seed,
+        manifest: manifest('Reader'),
+        readers: [memo],
+      );
+      final file = await sender.writeFile([
+        OutgoingRecord(newRecordId(), memo, {'text': 'x', 'note': ''}),
+      ]);
+      final later = Completer<void>();
+      await reader.apply(
+        await reader.inspect(file),
+        acceptSender: true,
+        onRecord: (_) async => Timer.run(
+          () => later.complete(reader.writeFile(const []).then((_) {})),
+        ),
+        currentValue: (_, _) async => null,
+      );
+      final before = store.transactions;
+      await later.future;
+      expect(store.transactions, before + 1);
+    },
+  );
 
   test('record ids and stamps', () {
     final id = newRecordId(now: DateTime.utc(2026, 11, 21));

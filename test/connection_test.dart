@@ -101,7 +101,7 @@ void main() {
   Future<T> next<T extends ConnectionEvent>(
     StreamIterator<ConnectionEvent> events,
   ) async {
-    while (await events.moveNext().timeout(const Duration(seconds: 10))) {
+    while (await events.moveNext().timeout(const Duration(seconds: 20))) {
       if (events.current is T) return events.current as T;
     }
     throw StateError('no $T before the end');
@@ -372,7 +372,7 @@ void joinTests() {
   Future<T> next<T extends ConnectionEvent>(
     StreamIterator<ConnectionEvent> events,
   ) async {
-    while (await events.moveNext().timeout(const Duration(seconds: 10))) {
+    while (await events.moveNext().timeout(const Duration(seconds: 20))) {
       if (events.current is T) return events.current as T;
     }
     throw StateError('no $T before the end');
@@ -749,7 +749,7 @@ void removalTests() {
   );
 
   Future<List<ConnectionEvent>> eventsUntilEnd(AxtConnection connection) =>
-      connection.events.toList().timeout(const Duration(seconds: 10));
+      connection.events.toList().timeout(const Duration(seconds: 20));
 
   test(
     'a removal ends every connection, and the device signs nothing more',

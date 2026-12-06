@@ -274,6 +274,11 @@ Uint8List _encode(Object? json) => utf8.encode(jsonEncode(_toJson(json)));
 
 Object? _decode(Uint8List bytes) => _fromJson(jsonDecode(utf8.decode(bytes)));
 
+/// A transaction of the store while it runs.
+final class _Running {
+  bool open = true;
+}
+
 /// One installation of an app that speaks AXT.
 final class AxtNode {
   AxtNode._(
@@ -351,15 +356,19 @@ final class AxtNode {
   static final Object _inTransaction = Object();
 
   /// Runs [body] in a transaction of the store, after the transactions
-  /// before it; within one, [body] joins it.
+  /// before it; within one that is still running, [body] joins it. Code
+  /// that a transaction started and that runs after its end, such as a
+  /// timer, gets a transaction of its own.
   Future<T> _transaction<T>(Future<T> Function() body) {
-    if (Zone.current[_inTransaction] == true) return body();
-    final result = _lastTransaction.then(
-      (_) => runZoned(
+    final running = Zone.current[_inTransaction];
+    if (running is _Running && running.open) return body();
+    final result = _lastTransaction.then((_) {
+      final token = _Running();
+      return runZoned(
         () => _store.transaction(body),
-        zoneValues: {_inTransaction: true},
-      ),
-    );
+        zoneValues: {_inTransaction: token},
+      ).whenComplete(() => token.open = false);
+    });
     _lastTransaction = result.then((_) {}, onError: (_) {});
     return result;
   }
