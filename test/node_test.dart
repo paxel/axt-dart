@@ -315,9 +315,11 @@ void main() {
       await reader.apply(
         await reader.inspect(file),
         acceptSender: true,
-        onRecord: (_) async => Timer.run(
-          () => later.complete(reader.writeFile(const []).then((_) {})),
-        ),
+        onRecord: (_) async {
+          Timer.run(
+            () => later.complete(reader.writeFile(const []).then((_) {})),
+          );
+        },
         currentValue: (_, _) async => null,
       );
       final before = store.transactions;
