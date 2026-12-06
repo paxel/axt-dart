@@ -38,6 +38,13 @@ in `package:axt_protocol/examples.dart`.
 
 Native only: the Dart VM and AOT on Android, iOS and desktop. Flutter web is not supported.
 
+Discovery on the local network (`MdnsDiscovery`, the default of `AxtDiscovery`) sends and receives
+Multicast DNS on `dart:io`. On Android the app holds a `WifiManager.MulticastLock` while it
+discovers or advertises, and declares `CHANGE_WIFI_MULTICAST_STATE`; on iOS it needs the
+entitlement `com.apple.developer.networking.multicast` and declares `_axt._tcp` under
+`NSBonjourServices`. An app can plug in its platform's discovery instead, such as NSD on Android
+or Bonjour on iOS.
+
 ## Licence
 
 Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the

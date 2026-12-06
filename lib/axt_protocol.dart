@@ -4,6 +4,8 @@
 /// exchange typed records.
 library;
 
+export 'src/discovery.dart'
+    show Advertising, AxtDiscovery, FoundApp, MdnsDiscovery;
 export 'src/errors.dart' show AxtException, ErrorCode;
 export 'src/file_reader.dart' show FileRecordResult;
 export 'src/node.dart'

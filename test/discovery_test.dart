@@ -1,0 +1,112 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:axt_protocol/src/discovery.dart';
+import 'package:test/test.dart';
+
+void main() {
+  final address = InternetAddress('192.168.1.20');
+
+  MdnsAdvert advert(String instance) => MdnsAdvert(
+    instance: instance,
+    port: 40123,
+    host: 'axt-0a1b2c',
+    addresses: [address],
+  );
+
+  DnsMessage roundTrip(Uint8List bytes) => DnsMessage.decode(bytes)!;
+
+  test('a browse query is answered with PTR, SRV, TXT and A', () {
+    final answer = advert('Kitchen tablet').answer(roundTrip(browseQuery()))!;
+    final message = roundTrip(answer);
+    expect(message.response, isTrue);
+    expect({for (final r in message.answers) r.type}, {12, 33, 16, 1});
+    final txt = message.answers.firstWhere((r) => r.type == 16);
+    expect(String.fromCharCodes(txt.data.sublist(1)), 'txtvers=1');
+
+    final found = MdnsCollector().take(message);
+    expect(found.single.instance, 'Kitchen tablet');
+    expect(found.single.port, 40123);
+    expect(found.single.addresses, [address]);
+  });
+
+  test('an instance name with dots stays one label', () {
+    final found = MdnsCollector().take(
+      roundTrip(advert('v1.2 of Bob').announcement()),
+    );
+    expect(found.single.instance, 'v1.2 of Bob');
+  });
+
+  test('an app is reported again only when it changed', () {
+    final collector = MdnsCollector();
+    final announcement = roundTrip(advert('A').announcement());
+    expect(collector.take(announcement), hasLength(1));
+    expect(collector.take(announcement), isEmpty);
+    collector.take(roundTrip(advert('A').announcement(goodbye: true)));
+    expect(collector.take(announcement), hasLength(1));
+  });
+
+  test('queries for other services and responses go unanswered', () {
+    final other = const DnsMessage(
+      response: false,
+      questions: [(name: '_http._tcp.local', type: 12)],
+    ).encode();
+    expect(advert('A').answer(roundTrip(other)), isNull);
+    expect(advert('A').answer(roundTrip(advert('B').announcement())), isNull);
+  });
+
+  test('names compressed with pointers are read', () {
+    // A response whose PTR data points back at the question's name.
+    final bytes = Uint8List.fromList([
+      0, 0, 0x84, 0, 0, 1, 0, 1, 0, 0, 0, 0, //
+      4, ...'_axt'.codeUnits, 4, ...'_tcp'.codeUnits, 5, ...'local'.codeUnits,
+      0, 0, 12, 0, 1, //
+      0xc0, 12, 0, 12, 0, 1, 0, 0, 0, 10, 0, 4, //
+      1, 0x41, 0xc0, 12,
+    ]);
+    final message = DnsMessage.decode(bytes)!;
+    expect(message.answers.single.name, '_axt._tcp.local');
+    expect(message.questions.single.name, '_axt._tcp.local');
+  });
+
+  test('bytes that are not a DNS message are dropped', () {
+    expect(DnsMessage.decode(Uint8List.fromList([1, 2, 3])), isNull);
+    // A loop of pointers.
+    expect(
+      DnsMessage.decode(
+        Uint8List.fromList([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 12]),
+      ),
+      isNull,
+    );
+  });
+
+  test('an instance name above 63 bytes is refused', () {
+    expect(() => advert('x' * 64), throwsArgumentError);
+  });
+
+  test('a browser finds an advertised app over multicast', () async {
+    final discovery = MdnsDiscovery(port: 53535);
+    final Advertising advertising;
+    try {
+      advertising = await discovery.advertise(
+        instance: 'axt test',
+        port: 40999,
+      );
+    } on SocketException catch (e) {
+      markTestSkipped('no multicast here: $e');
+      return;
+    }
+    try {
+      final found = await discovery
+          .browse()
+          .firstWhere((app) => app.instance == 'axt test')
+          .timeout(const Duration(seconds: 5));
+      expect(found.port, 40999);
+    } on TimeoutException {
+      markTestSkipped('multicast is not delivered here');
+    } finally {
+      await advertising.stop();
+    }
+  }, timeout: const Timeout(Duration(seconds: 20)));
+}
