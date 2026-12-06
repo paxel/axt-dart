@@ -14,6 +14,7 @@ import 'package:axt_protocol/src/sync.dart';
 import 'package:test/test.dart';
 
 import 'key_fixtures.dart';
+import 'node_test.dart' as node show manifest;
 
 final String text = Appointment.avroType.schemaJson;
 final Schema schema = parseTypeSchema(text);
@@ -576,6 +577,26 @@ void main() {
         }, unhex(fp));
       }
       expect(rebuilt.snapshot(), d.snapshot());
+    });
+
+    test('a snapshot keeps the manifests the device passes on', () async {
+      final second = await TestKey.named('sync second sibling');
+      final d = await device(
+        siblings: [sibling.hex, second.hex],
+        offerIds: [forwardId(8), forwardId(9)],
+      );
+      d.at(1000, []);
+      final manifest = await signedMessage(
+        sibling,
+        Kind.manifest,
+        AvroCodec(writer: axtSchema('axt.Manifest'))
+            .encodeSingleObject({...node.manifest('Notes'), 'revision': 1}),
+      );
+      await d.receive(manifest, sibling.hex);
+      final first = d.snapshot();
+      final rebuilt = await SetDevice.fromSnapshot(own.seed, first);
+      expect(rebuilt.snapshot(), first);
+      expect(rebuilt.takePassed().single.$1, second.hex);
     });
 
     test(
