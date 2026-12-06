@@ -618,4 +618,28 @@ void main() {
       isEmpty,
     );
   });
+
+  test('a device without a reader of the type gets the record and can '
+      'change it', () async {
+    final first = await open(a, 'Notes');
+    final store = MemoryStore();
+    final second = App(
+      await AxtNode.open(
+        store: store,
+        signingSeed: b.seed,
+        manifest: manifest('Notes'),
+      ),
+      store,
+    );
+    await join(first, second);
+    final id = newRecordId();
+    await first.node.create(id, memo, {'text': 'one', 'note': 'n'});
+    final (near, _, _, ended) = await connect(first, second);
+    await until(() => second.data.containsKey(id));
+    expect(second.data[id], {'text': 'one', 'note': 'n'});
+    await near.close();
+    await ended;
+    // The description came with the offer of the other device.
+    await second.node.change(id, {'text': 'two', 'note': 'n'});
+  });
 }
