@@ -8,10 +8,22 @@ export 'src/discovery.dart'
     show Advertising, AxtDiscovery, FoundApp, MdnsDiscovery;
 export 'src/errors.dart' show AxtException, ErrorCode;
 export 'src/file_reader.dart' show FileRecordResult;
+export 'src/live_session.dart' show OfferedType;
 export 'src/node.dart'
     show
+        AxtConnection,
+        AxtListener,
         AxtNode,
         AxtStore,
+        ConnectionEnded,
+        ConnectionEvent,
+        ErrorReceived,
+        ManifestReceived,
+        OfferAnswered,
+        OfferWaiting,
+        PeerConnected,
+        RecordHandlers,
+        RecordsAcknowledged,
         FilePreview,
         FileResult,
         Link,

@@ -3,7 +3,9 @@
 /// (`docs/adr/0001-the-public-api.md`).
 library;
 
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -12,17 +14,23 @@ import 'package:crypto/crypto.dart' as crypto;
 
 import 'container.dart';
 import 'device_sets.dart';
+import 'discovery.dart';
 import 'ed25519.dart' as ed25519;
 import 'envelope.dart';
 import 'errors.dart';
 import 'file_reader.dart';
 import 'links.dart' show withoutLinks;
+import 'live_session.dart';
+import 'local_connection.dart';
 import 'manifest.dart';
+import 'qr.dart';
 import 'record_decoder.dart' show parseTypeSchema;
 import 'records.dart';
 import 'relation_index.dart';
 import 'signing.dart';
 import 'type_description.dart';
+
+part 'connection.dart';
 
 /// The key-value storage of bytes that the app implements for the library.
 ///
@@ -374,6 +382,88 @@ final class AxtNode {
     return {..._manifest, 'revision': revision};
   }
 
+  /// Listens on the local network on [address] (all IPv4 addresses when
+  /// null) and [port] (0: one of the system's choice), with a certificate
+  /// made for this time of listening. With [discovery] and [instance], it
+  /// advertises itself under [instance] until [AxtListener.close].
+  ///
+  /// The records of every connection go through [handlers], as in [apply].
+  Future<AxtListener> listen({
+    required RecordHandlers handlers,
+    InternetAddress? address,
+    int port = 0,
+    AxtDiscovery? discovery,
+    String? instance,
+  }) async {
+    final local = await LocalListener.bind(
+      address: address ?? InternetAddress.anyIPv4,
+      port: port,
+      seed: _seed,
+    );
+    Advertising? advertising;
+    if (discovery != null && instance != null) {
+      try {
+        advertising = await discovery.advertise(
+          instance: instance,
+          port: local.port,
+        );
+      } on Object {
+        await local.close();
+        rethrow;
+      }
+    }
+    return AxtListener._(
+      local,
+      advertising,
+      local.connections.map((c) => AxtConnection._(this, c, handlers)),
+    );
+  }
+
+  /// Connects to the first of [addresses] that answers on [port], such as
+  /// those of an app found by discovery. With [expectedKey], the
+  /// `signing_key` of a scanned code, the connection ends unless the other
+  /// app proves that key.
+  ///
+  /// Throws [SocketException] when no address answers.
+  Future<AxtConnection> connect({
+    required List<InternetAddress> addresses,
+    required int port,
+    required RecordHandlers handlers,
+    Uint8List? expectedKey,
+  }) async => AxtConnection._(
+    this,
+    await LocalConnection.connect(
+      addresses: addresses,
+      port: port,
+      seed: _seed,
+      expectedKey: expectedKey,
+    ),
+    handlers,
+  );
+
+  /// Connects to the app of a scanned [code] on the local network.
+  ///
+  /// Throws [ArgumentError] for a code without `local`, and
+  /// [SocketException] when no address answers.
+  Future<AxtConnection> connectToCode(
+    QrPayload code, {
+    required RecordHandlers handlers,
+  }) {
+    final local = code.local;
+    if (local == null) {
+      throw ArgumentError.value(code, 'code', 'no local network address');
+    }
+    return connect(
+      addresses: [
+        for (final address in local.addresses)
+          InternetAddress.fromRawAddress(address),
+      ],
+      port: local.port,
+      handlers: handlers,
+      expectedKey: code.signingKey,
+    );
+  }
+
   /// Checks [file] as a whole and tells what it holds, applying nothing.
   ///
   /// Throws [AxtException] `FILE_REJECTED` for a file rejected as a whole.
@@ -468,15 +558,8 @@ final class AxtNode {
       }
       ids[id] = message.envelope.record!.id;
       if (held.containsKey(id)) continue;
-      final stored = await _store.read('record/$sender/$id');
-      if (stored == null) continue;
-      final json = _decode(stored)! as Map<String, Object?>;
-      final record = HeldRecord(
-        version: json['version']! as int,
-        state: HeldState.values.byName(json['state']! as String),
-        type: json['type'] as String?,
-        taken: json['taken'] as Map<String, Object?>?,
-      );
+      final record = await _heldRecord(sender, id);
+      if (record == null) continue;
       held[id] = record;
       current[id] = record.state == HeldState.there
           ? await currentValue(sender, id)
@@ -499,33 +582,69 @@ final class AxtNode {
       final applied = result.applied;
       if (applied == null) continue;
       final id = recordKey(result.id);
-      await _store.write(
-        'record/$sender/$id',
-        _encode({
-          'version': applied.held.version,
-          'state': applied.held.state.name,
-          'type': applied.held.type,
-          'taken': applied.held.taken,
-        }),
+      await _keepRecord(
+        sender,
+        id,
+        ids[id]!,
+        applied,
+        before[id],
+        _decodedSchema(file, applied),
+        onRecord,
       );
-      await _index(sender, id, applied.value, _decodedSchema(file, applied));
-      if (applied.outcome == Outcome.applied ||
-          applied.outcome == Outcome.merged ||
-          applied.outcome == Outcome.withdrawn) {
-        await onRecord(
-          RecordChange(
-            sender: sender,
-            id: ids[id]!,
-            type: applied.held.type,
-            value: applied.value,
-            outcome: applied.outcome,
-            kind: _kindOf(applied, before[id]),
-          ),
-        );
-      }
     }
     return FileResult(true, results);
   });
+
+  /// What the app holds of the record [id] of [sender], or null.
+  Future<HeldRecord?> _heldRecord(String sender, String id) async {
+    final stored = await _store.read('record/$sender/$id');
+    if (stored == null) return null;
+    final json = _decode(stored)! as Map<String, Object?>;
+    return HeldRecord(
+      version: json['version']! as int,
+      state: HeldState.values.byName(json['state']! as String),
+      type: json['type'] as String?,
+      taken: json['taken'] as Map<String, Object?>?,
+    );
+  }
+
+  /// Keeps [applied] for the record [id] (as sent: [rawId]) of [sender],
+  /// [before] its state before, decoded with [schema], and hands the app
+  /// what changes for it.
+  Future<void> _keepRecord(
+    String sender,
+    String id,
+    String rawId,
+    Applied applied,
+    HeldState? before,
+    Schema? schema,
+    Future<void> Function(RecordChange change) onRecord,
+  ) async {
+    await _store.write(
+      'record/$sender/$id',
+      _encode({
+        'version': applied.held.version,
+        'state': applied.held.state.name,
+        'type': applied.held.type,
+        'taken': applied.held.taken,
+      }),
+    );
+    await _index(sender, id, applied.value, schema);
+    if (applied.outcome == Outcome.applied ||
+        applied.outcome == Outcome.merged ||
+        applied.outcome == Outcome.withdrawn) {
+      await onRecord(
+        RecordChange(
+          sender: sender,
+          id: rawId,
+          type: applied.held.type,
+          value: applied.value,
+          outcome: applied.outcome,
+          kind: _kindOf(applied, before),
+        ),
+      );
+    }
+  }
 
   static String _descriptionKey(int fingerprint) =>
       'description/${fingerprint.toUnsigned(64).toRadixString(16).padLeft(16, '0')}';
@@ -707,7 +826,17 @@ final class AxtNode {
     return stamp;
   }
 
-  Future<Uint8List> _sign(Kind kind, RecordRef? record, Uint8List body) async {
+  /// The message of [kind], signed, as in a file: without the
+  /// single-object header of the envelope.
+  Future<Uint8List> _sign(Kind kind, RecordRef? record, Uint8List body) async =>
+      Uint8List.sublistView(await _signLive(kind, record, body), 10);
+
+  /// The live message of [kind], signed.
+  Future<Uint8List> _signLive(
+    Kind kind,
+    RecordRef? record,
+    Uint8List body,
+  ) async {
     final unsigned = encodeMessage(
       Envelope(
         kind: kind,
@@ -721,10 +850,7 @@ final class AxtNode {
       _seed,
       signedBytesOfLiveMessage(unsigned),
     );
-    return Uint8List.sublistView(
-      unsigned..setAll(unsigned.length - 64, signature),
-      10,
-    );
+    return unsigned..setAll(unsigned.length - 64, signature);
   }
 
   /// The version of the app's own record [id] with the content [digest]: the
@@ -743,6 +869,68 @@ final class AxtNode {
       _encode({'version': version, 'digest': digest}),
     );
     return version;
+  }
+
+  /// The kind, the record and the body of the message of [record], one of
+  /// the app's own records, to [to] (a receiver's key in hex) or into an
+  /// export; keeps its version and what was sent, and adds its type to
+  /// [schemas].
+  Future<(Kind, RecordRef, Uint8List)> _outgoing(
+    OutgoingRecord record, {
+    required String? to,
+    required Set<String> sharedIds,
+    required bool ownUser,
+    required Map<int, TypeDescription> schemas,
+  }) async {
+    final id = recordKey(record.id);
+    final value = record.value;
+    final Kind kind;
+    final Uint8List body;
+    Uint8List whole;
+    if (value == null) {
+      kind = Kind.delete;
+      body = whole = Uint8List(0);
+    } else {
+      kind = Kind.data;
+      final type = record.type!;
+      schemas[type.fingerprint] = type;
+      final codec = AvroCodec(writer: type.schema);
+      // The version follows the record whole, whatever goes along.
+      whole = codec.encodeSingleObject(value);
+      body = record.withLinks || ownUser
+          ? whole
+          : codec.encodeSingleObject(
+              withoutLinks(
+                type.schema,
+                value,
+                shared: sharedIds,
+                ownKeys: {_hex(publicKey)},
+              ),
+            );
+    }
+    await _index(_hex(publicKey), id, value, record.type?.schema);
+    final digest = _hex(crypto.sha256.convert(whole).bytes);
+    var version = await _versionOf(id, digest);
+    final withdrawal = to == null
+        ? null
+        : await _store.read('withdrawal/$to/$id');
+    if (withdrawal != null && (_decode(withdrawal)! as int) >= version) {
+      // Shared again: a version above the withdrawal (shares.md, 6.2).
+      version = await _stamp();
+      await _store.write(
+        'own/$id',
+        _encode({'version': version, 'digest': digest}),
+      );
+    }
+    if (to != null) {
+      // Sending the record again supersedes its last withdrawal.
+      await _store.delete('withdrawal/$to/$id');
+      await _store.write(
+        'sent/$to/$id',
+        _encode({'kind': kind.symbol, 'id': record.id}),
+      );
+    }
+    return (kind, RecordRef(record.id, version), body);
   }
 
   /// Writes an AXT file of [shared], the app's records shared with
@@ -773,56 +961,15 @@ final class AxtNode {
     final to = receiver == null ? null : _hex(receiver);
     final ids = <String>{};
     for (final record in shared) {
-      final id = recordKey(record.id);
-      ids.add(id);
-      final value = record.value;
-      final Kind kind;
-      final Uint8List body;
-      Uint8List whole;
-      if (value == null) {
-        kind = Kind.delete;
-        body = whole = Uint8List(0);
-      } else {
-        kind = Kind.data;
-        final type = record.type!;
-        schemas[type.fingerprint] = type;
-        final codec = AvroCodec(writer: type.schema);
-        // The version follows the record whole, whatever goes along.
-        whole = codec.encodeSingleObject(value);
-        body = record.withLinks || ownUser
-            ? whole
-            : codec.encodeSingleObject(
-                withoutLinks(
-                  type.schema,
-                  value,
-                  shared: sharedIds,
-                  ownKeys: {_hex(publicKey)},
-                ),
-              );
-      }
-      await _index(_hex(publicKey), id, value, record.type?.schema);
-      final digest = _hex(crypto.sha256.convert(whole).bytes);
-      var version = await _versionOf(id, digest);
-      final withdrawal = to == null
-          ? null
-          : await _store.read('withdrawal/$to/$id');
-      if (withdrawal != null && (_decode(withdrawal)! as int) >= version) {
-        // Shared again: a version above the withdrawal (shares.md, 6.2).
-        version = await _stamp();
-        await _store.write(
-          'own/$id',
-          _encode({'version': version, 'digest': digest}),
-        );
-      }
-      datums.add(await _sign(kind, RecordRef(record.id, version), body));
-      if (to != null) {
-        // Sending the record again supersedes its last withdrawal.
-        await _store.delete('withdrawal/$to/$id');
-        await _store.write(
-          'sent/$to/$id',
-          _encode({'kind': kind.symbol, 'id': record.id}),
-        );
-      }
+      ids.add(recordKey(record.id));
+      final (kind, ref, body) = await _outgoing(
+        record,
+        to: to,
+        sharedIds: sharedIds,
+        ownUser: ownUser,
+        schemas: schemas,
+      );
+      datums.add(await _sign(kind, ref, body));
     }
     if (to != null) {
       for (final key in await _store.list('sent/$to/')) {

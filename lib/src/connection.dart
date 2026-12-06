@@ -1,0 +1,436 @@
+part of 'node.dart';
+
+/// What happens in an [AxtConnection], for the app to show or answer.
+/// Records do not come here: they go through `onRecord`, inside the
+/// store's transaction.
+sealed class ConnectionEvent {
+  const ConnectionEvent();
+}
+
+/// Both `HELLO` frames are verified: the other app proved [key]. A
+/// [firstContact] waits for [AxtConnection.acceptPeer] or
+/// [AxtConnection.close] after the app has asked its user, with the
+/// [shortFingerprint]; until then nothing of the other app is processed.
+final class PeerConnected extends ConnectionEvent {
+  const PeerConnected(this.key, this.shortFingerprint, this.firstContact);
+
+  final Uint8List key;
+  final String shortFingerprint;
+  final bool firstContact;
+}
+
+/// The other app's `MANIFEST` arrived; [appName] is its name, or null for
+/// a manifest that is not valid. Once the key is accepted, the app can
+/// offer.
+final class ManifestReceived extends ConnectionEvent {
+  const ManifestReceived(this.appName);
+
+  final String? appName;
+}
+
+/// An offer of the other app waits for the user: [AxtConnection.answerOffer]
+/// answers it. [types] are the types the app could take, each with the
+/// number of records the other app has of it.
+final class OfferWaiting extends ConnectionEvent {
+  OfferWaiting(this.offerId, List<OfferedType> types)
+    : types = List.unmodifiable(types);
+
+  final String offerId;
+  final List<OfferedType> types;
+}
+
+/// The other app answered the app's own offer [offerId].
+final class OfferAnswered extends ConnectionEvent {
+  OfferAnswered(
+    this.offerId,
+    List<String> accepted,
+    Map<String, String> declined,
+  ) : accepted = List.unmodifiable(accepted),
+      declined = Map.unmodifiable(declined);
+
+  final String offerId;
+
+  /// The full names of the types it takes.
+  final List<String> accepted;
+
+  /// The full names of the types it declined, with the reason of each.
+  final Map<String, String> declined;
+}
+
+/// The other app acknowledged records the app sent.
+final class RecordsAcknowledged extends ConnectionEvent {
+  RecordsAcknowledged(List<({String id, int version, Outcome outcome})> records)
+    : records = List.unmodifiable(records);
+
+  final List<({String id, int version, Outcome outcome})> records;
+}
+
+/// The other app reported an error about one of the app's messages, with
+/// the error [code] of `spec/protocol.md`, section 8.2.
+final class ErrorReceived extends ConnectionEvent {
+  const ErrorReceived(this.code);
+
+  final String code;
+}
+
+/// The connection ended; no event follows.
+final class ConnectionEnded extends ConnectionEvent {
+  const ConnectionEnded(this.reason);
+
+  final String reason;
+}
+
+/// The app's handlers of the records it receives in a connection, as in
+/// [AxtNode.apply].
+typedef RecordHandlers = ({
+  Future<void> Function(RecordChange change) onRecord,
+  Future<Map<String, Object?>?> Function(String sender, String id) currentValue,
+});
+
+/// A server on the local network: it listens while the app shows its code
+/// or advertises itself (`spec/transports.md`, section 4.1).
+final class AxtListener {
+  AxtListener._(this._local, this._advertising, this.connections);
+
+  final LocalListener _local;
+  final Advertising? _advertising;
+
+  /// The connections of the apps that connect to it.
+  final Stream<AxtConnection> connections;
+
+  /// The TCP port it listens on, for the app's code.
+  int get port => _local.port;
+
+  /// Stops listening and advertising; open connections stay.
+  Future<void> close() async {
+    await _advertising?.stop();
+    await _local.close();
+  }
+}
+
+/// One live connection with one other app (`spec/protocol.md`).
+final class AxtConnection {
+  AxtConnection._(this._node, this._local, this._handlers) {
+    _local.events.listen(
+      (event) => _queue = _queue.then((_) => _on(event)),
+      onDone: () => _queue = _queue.then((_) => _end('the connection ended')),
+    );
+  }
+
+  final AxtNode _node;
+  final LocalConnection _local;
+  final RecordHandlers _handlers;
+  final StreamController<ConnectionEvent> _events = StreamController();
+  Future<void> _queue = Future.value();
+  LiveApp? _live;
+  Uint8List? _peer;
+  bool _accepted = false;
+  bool _ended = false;
+  final List<Uint8List> _held = [];
+  late final _NodeRecords _records = _NodeRecords(_node, _handlers);
+
+  /// How many messages of a first contact are kept until its user decides
+  /// (`spec/keys.md`, section 3.2); later ones are dropped.
+  static const int heldMessages = 256;
+
+  /// What happens in the connection, until [ConnectionEnded].
+  Stream<ConnectionEvent> get events => _events.stream;
+
+  /// The other app's key, once its `HELLO` is verified.
+  Uint8List? get peer => _peer;
+
+  Future<void> _on(LocalEvent event) async {
+    if (_ended) return;
+    try {
+      switch (event) {
+        case LocalOpened(:final key):
+          await _opened(key);
+        case LocalMessage(:final message):
+          await _message(message);
+        case LocalTooLarge(:final hash):
+          final error = await _live?.tooLarge(hash);
+          if (error != null) _local.send(error);
+        case LocalClosed(:final reason):
+          await _end(reason);
+      }
+    } on Object catch (e) {
+      // A message the app could not take stays unacknowledged; the other
+      // app sends it again in a later connection.
+      await _close('the message could not be processed: $e');
+    }
+  }
+
+  Future<void> _opened(Uint8List key) async {
+    _peer = key;
+    final node = _node;
+    final receiver = await node._receiver();
+    final state = receiver.stateOf(_hex(key));
+    if (state == KeyState.removed) {
+      await _close('the other app is a removed key');
+      return;
+    }
+    _accepted = state == KeyState.current;
+    final manifest = AvroCodec(
+      writer: axtSchema('axt.Manifest'),
+    ).encodeSingleObject(await node._store.transaction(node._revisedManifest));
+    _live = await LiveApp.open(
+      seed: node._seed,
+      manifestBody: manifest,
+      formats: (node._manifest['formats']! as List<Object?>).cast<int>(),
+      readers: node._readers,
+      userTakes: const {},
+      peer: key,
+      receiver: receiver,
+      records: _records,
+      askUser: true,
+    );
+    _events.add(
+      PeerConnected(key, shortFingerprint(key), state == KeyState.unknown),
+    );
+    _local.send(await node._signLive(Kind.manifest, null, manifest));
+  }
+
+  Future<void> _message(Uint8List message) async {
+    if (!_accepted) {
+      await _peekManifest(message);
+      if (_held.length < heldMessages) _held.add(message);
+      return;
+    }
+    await _process(message);
+  }
+
+  /// Tells the app the name of a first contact before its user decides.
+  Future<void> _peekManifest(Uint8List message) async {
+    try {
+      final envelope = decodeMessage(message);
+      if (envelope.kind != Kind.manifest ||
+          _hex(envelope.sender) != _hex(_peer!)) {
+        return;
+      }
+      final manifest = await checkManifest(envelope.body, envelope.format);
+      _events.add(ManifestReceived(manifest['app_name']! as String));
+    } on AxtException {
+      // A message that is not valid waits for the user like the others.
+    }
+  }
+
+  Future<void> _process(Uint8List message) async {
+    final live = _live!;
+    final node = _node;
+    final hadManifest = live.hasPeerManifest;
+    final received = await node._store.transaction(() async {
+      final receiver = await node._receiver();
+      live.receiver = receiver;
+      _records.sender = receiver.currentSenderOf(_hex(_peer!))?.name ?? '';
+      final received = await live.receive(message);
+      await node._saveSenders(receiver);
+      return received;
+    });
+    for (final reply in received.replies) {
+      _local.send(reply);
+    }
+    if (!hadManifest && live.hasPeerManifest) {
+      _events.add(ManifestReceived(live.peerAppName));
+    }
+    if (received.waiting case final waiting?) {
+      _events.add(OfferWaiting(waiting.offerId, waiting.types));
+    }
+    if (received.answer case final answer?) {
+      _events.add(
+        OfferAnswered(answer.offerId, answer.accepted, answer.declined),
+      );
+    }
+    if (received.acks.isNotEmpty) {
+      _events.add(RecordsAcknowledged(received.acks));
+    }
+    if (received.error case final code?) _events.add(ErrorReceived(code));
+    // The acknowledgement goes after the commit (protocol.md, section 7.2).
+    final (_, acks) = await live.flushAcks();
+    for (final ack in acks) {
+      _local.send(ack);
+    }
+    if (received.close) await _close('the other app is a removed key');
+  }
+
+  /// The user accepted the key of a first contact
+  /// (`spec/keys.md`, section 3.2): it becomes a known sender, and the
+  /// messages kept until now are processed.
+  Future<void> acceptPeer() => _queue = _queue.then((_) async {
+    if (_ended || _accepted || _peer == null) return;
+    final node = _node;
+    await node._store.transaction(() async {
+      final receiver = await node._receiver();
+      final key = _hex(_peer!);
+      if (receiver.stateOf(key) == KeyState.unknown) {
+        receiver.senders.add(KnownSender(key, current: {key}));
+      }
+      await node._saveSenders(receiver);
+    });
+    _accepted = true;
+    final held = List.of(_held);
+    _held.clear();
+    for (final message in held) {
+      if (_ended) return;
+      try {
+        await _process(message);
+      } on Object catch (e) {
+        await _close('the message could not be processed: $e');
+      }
+    }
+  });
+
+  /// The user's answer to the offer [offerId] of an [OfferWaiting]: the
+  /// app takes the types of [accepted], by their full names, and declines
+  /// the others.
+  Future<void> answerOffer(String offerId, Set<String> accepted) =>
+      _queue = _queue.then((_) async {
+        if (_ended) return;
+        for (final answer in await _live!.answerOffer(offerId, accepted)) {
+          _local.send(answer);
+        }
+      });
+
+  /// Offers the records of [types] to the other app, each with the number
+  /// of records the app would send; the answer comes as [OfferAnswered].
+  ///
+  /// Throws [StateError] before the other app's `MANIFEST` and before its
+  /// key is accepted.
+  Future<String> offer(List<({TypeDescription type, int count})> types) {
+    final done = Completer<String>();
+    _queue = _queue.then((_) async {
+      final live = _live;
+      if (_ended || !_accepted || live == null || !live.hasPeerManifest) {
+        done.completeError(
+          StateError('no offer before the manifest and the accepted key'),
+        );
+        return;
+      }
+      final offerId = newRecordId();
+      _local.send(
+        await live.offer(offerId, [
+          for (final t in types) (description: t.type.datum, count: t.count),
+        ]),
+      );
+      done.complete(offerId);
+    });
+    return done.future;
+  }
+
+  /// Sends [records], the app's own records of types the other app
+  /// accepted, as in [AxtNode.writeFile]; a record with a null value is
+  /// deleted. The acknowledgements come as [RecordsAcknowledged].
+  ///
+  /// Throws [StateError] for a record of a type without an accepted offer,
+  /// and for a deletion without any accepted offer.
+  Future<void> send(List<OutgoingRecord> records) {
+    final done = Completer<void>();
+    _queue = _queue.then((_) async {
+      final live = _live;
+      if (_ended || live == null) {
+        done.completeError(StateError('the connection is not open'));
+        return;
+      }
+      for (final record in records) {
+        final type = record.type;
+        if (record.value != null && !live.accepted(type!.name) ||
+            record.value == null && !live.acceptedAny) {
+          done.completeError(
+            StateError('${record.id} is of no type with an accepted offer'),
+          );
+          return;
+        }
+      }
+      final node = _node;
+      final to = _hex(_peer!);
+      final sharedIds = {
+        for (final record in records)
+          if (record.value != null) record.id,
+      };
+      final messages = await node._store.transaction(() async {
+        final messages = <Uint8List>[];
+        for (final record in records) {
+          final (kind, ref, body) = await node._outgoing(
+            record,
+            to: to,
+            sharedIds: sharedIds,
+            ownUser: false,
+            schemas: {},
+          );
+          messages.add(await node._signLive(kind, ref, body));
+        }
+        return messages;
+      });
+      messages.forEach(_local.send);
+      done.complete();
+    });
+    return done.future;
+  }
+
+  /// Sends the acknowledgements it owes and closes the connection.
+  Future<void> close() =>
+      _queue = _queue.then((_) => _close('closed by this app'));
+
+  Future<void> _close(String reason) async {
+    if (_ended) return;
+    final live = _live;
+    if (live != null) {
+      final (_, acks) = await live.flushAcks();
+      acks.forEach(_local.send);
+    }
+    await _local.close();
+    await _end(reason);
+  }
+
+  Future<void> _end(String reason) async {
+    if (_ended) return;
+    _ended = true;
+    _live?.closeConnection();
+    _held.clear();
+    _events
+      ..add(ConnectionEnded(reason))
+      ..close();
+  }
+}
+
+/// The records an [AxtConnection] receives, kept in the node's store as
+/// [AxtNode.apply] keeps those of files.
+final class _NodeRecords implements LiveRecords {
+  _NodeRecords(this._node, this._handlers);
+
+  final AxtNode _node;
+  final RecordHandlers _handlers;
+
+  /// The name of the sender of the message in process.
+  String sender = '';
+
+  @override
+  RecordPolicy get policy => _node._policy;
+
+  @override
+  Future<HeldRecord?> held(String id) => _node._heldRecord(sender, id);
+
+  @override
+  Future<Map<String, Object?>?> current(String id) =>
+      _handlers.currentValue(sender, id);
+
+  @override
+  Future<void> keep(
+    String id,
+    String rawId,
+    Applied applied,
+    HeldRecord? before,
+    Schema? writer,
+  ) {
+    final type = applied.held.type;
+    final reader = type == null ? null : _node._readers[type];
+    return _node._keepRecord(
+      sender,
+      id,
+      rawId,
+      applied,
+      before?.state,
+      reader == null ? writer : parseTypeSchema(reader),
+      _handlers.onRecord,
+    );
+  }
+}

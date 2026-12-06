@@ -25,10 +25,35 @@ String _hex(List<int> bytes) =>
 
 bool _same(List<int> a, List<int> b) => _hex(a) == _hex(b);
 
+/// A type of an offer that waits for the user's answer.
+typedef OfferedType = ({TypeDescription type, int count});
+
 /// The answer of a `receive` step.
 final class Received {
-  Received({this.outcome, this.close = false, List<Uint8List>? replies})
-    : replies = replies ?? [];
+  Received({
+    this.outcome,
+    this.close = false,
+    List<Uint8List>? replies,
+    this.waiting,
+    this.answer,
+    this.acks = const [],
+    this.error,
+  }) : replies = replies ?? [];
+
+  /// An offer whose types wait for the user's answer, when the app asks
+  /// its user.
+  final ({String offerId, List<OfferedType> types})? waiting;
+
+  /// An answer to the app's own offer: the types accepted, and the types
+  /// declined with their reasons.
+  final ({String offerId, List<String> accepted, Map<String, String> declined})?
+  answer;
+
+  /// The entries of an `ACK` of the app's own record messages.
+  final List<({String id, int version, Outcome outcome})> acks;
+
+  /// The code of an `ERROR` about one of the app's own messages.
+  final String? error;
 
   /// The outcome of a record message processed to one, or null.
   final Outcome? outcome;
@@ -86,6 +111,57 @@ final class _Ignored implements Exception {
   const _Ignored();
 }
 
+/// Where an app keeps the records it receives in a live connection, by
+/// their id keys (records.md, section 2).
+abstract interface class LiveRecords {
+  /// The rules for the user's changes.
+  RecordPolicy get policy;
+
+  /// What the app holds of the record [id], or null.
+  Future<HeldRecord?> held(String id);
+
+  /// The app's current value of the record [id], which it holds as there.
+  Future<Map<String, Object?>?> current(String id);
+
+  /// Keeps [applied], the result of a record message of the record [id]
+  /// (as sent: [rawId]) that the app held as [before], decoded with
+  /// [writer] where it carried data.
+  Future<void> keep(
+    String id,
+    String rawId,
+    Applied applied,
+    HeldRecord? before,
+    Schema? writer,
+  );
+}
+
+/// The records of one connection's tests and vectors, in memory.
+final class _MemoryRecords implements LiveRecords {
+  final Map<String, HeldRecord> heldRecords = {};
+  final Map<String, Map<String, Object?>?> values = {};
+
+  @override
+  RecordPolicy get policy => const RecordPolicy();
+
+  @override
+  Future<HeldRecord?> held(String id) async => heldRecords[id];
+
+  @override
+  Future<Map<String, Object?>?> current(String id) async => values[id];
+
+  @override
+  Future<void> keep(
+    String id,
+    String rawId,
+    Applied applied,
+    HeldRecord? before,
+    Schema? writer,
+  ) async {
+    heldRecords[id] = applied.held;
+    values[id] = applied.value;
+  }
+}
+
 /// One app in live connections with one other app, whose key its user has
 /// accepted.
 final class LiveApp {
@@ -96,14 +172,25 @@ final class LiveApp {
     this._readers,
     this._userTakes,
     this.peer,
-  ) : _receiver = DeviceSetReceiver(
-        senders: [
-          KnownSender('peer', current: {_hex(peer)}),
-        ],
-      );
+    DeviceSetReceiver? receiver,
+    LiveRecords? records,
+    this._askUser,
+  ) : _receiver =
+          receiver ??
+          DeviceSetReceiver(
+            senders: [
+              KnownSender('peer', current: {_hex(peer)}),
+            ],
+          ),
+      _records = records ?? _MemoryRecords();
 
   /// An app with the signing key [seed] and the body of its own `MANIFEST`,
   /// in a live connection whose `HELLO` proved [peer].
+  ///
+  /// It knows the senders of [receiver] and keeps the records it receives
+  /// in [records]; both are in memory when not given. With [askUser], the
+  /// types of an offer that the app could take wait for [answerOffer], and
+  /// [userTakes] is not used.
   static Future<LiveApp> open({
     required Uint8List seed,
     required Uint8List manifestBody,
@@ -111,6 +198,9 @@ final class LiveApp {
     required Map<String, String> readers,
     required Set<String> userTakes,
     required Uint8List peer,
+    DeviceSetReceiver? receiver,
+    LiveRecords? records,
+    bool askUser = false,
   }) async => LiveApp._(
     seed,
     await ed25519.publicKeyOf(seed),
@@ -118,6 +208,9 @@ final class LiveApp {
     readers,
     userTakes,
     peer,
+    receiver,
+    records,
+    askUser,
   );
 
   final Uint8List _seed;
@@ -132,18 +225,28 @@ final class LiveApp {
   /// The other app's key, the connection key.
   final Uint8List peer;
 
-  final DeviceSetReceiver _receiver;
+  DeviceSetReceiver _receiver;
+  final LiveRecords _records;
+  final bool _askUser;
+
+  /// Takes [receiver] as the senders it knows, from the next message on.
+  set receiver(DeviceSetReceiver receiver) => _receiver = receiver;
+
+  /// Whether it has a valid `MANIFEST` of the other app.
+  bool get hasPeerManifest => _peerManifest != null;
+
+  /// The app name of the other app's valid `MANIFEST`, or null.
+  String? get peerAppName => _peerManifest?['app_name'] as String?;
 
   // State of the connection.
   bool _signedManifest = false;
   Map<String, Object?>? _peerManifest;
   final Map<String, _PeerOffer> _peerOffers = {};
+  final Map<String, Map<String, String?>> _waitingOffers = {};
   final Map<String, _Current> _current = {};
   final List<Uint8List> _heldErrors = [];
 
   // State across connections.
-  final Map<String, HeldRecord> _held = {};
-  final Map<String, Map<String, Object?>?> _values = {};
   final List<AckEntry> _owedAcks = [];
   final Map<String, ({String offerId, Map<String, String> answers})>
   _ownOffers = {};
@@ -196,6 +299,7 @@ final class LiveApp {
     _signedManifest = false;
     _peerManifest = null;
     _peerOffers.clear();
+    _waitingOffers.clear();
     _current.clear();
     _heldErrors.clear();
   }
@@ -335,8 +439,7 @@ final class LiveApp {
       case Kind.ack:
         return _onAck(envelope);
       case Kind.error:
-        _onError(envelope);
-        return Received();
+        return Received(error: _onError(envelope));
       case Kind.data || Kind.delete || Kind.withdraw:
         return _onRecord(envelope);
       case Kind.change || Kind.resync || Kind.forward:
@@ -355,6 +458,8 @@ final class LiveApp {
     if (repeat != null) {
       return Received(replies: await _answer(offerId, repeat.answers));
     }
+    // A repeat of an offer that waits for the user gets its answer then.
+    if (_waitingOffers.containsKey(offerId)) return Received();
     final types = body['types']! as List<Object?>;
     try {
       recordKey(offerId);
@@ -387,9 +492,16 @@ final class LiveApp {
       }
       parsed.add((name: name, type: type));
     }
-    final answers = <String, String>{};
+    final answers = <String, String?>{};
+    final waiting = <OfferedType>[];
+    final counts = [
+      for (final entry in types.cast<Map<String, Object?>>())
+        entry['count']! as int,
+    ];
+    var index = 0;
     for (final (:name, :type) in parsed) {
-      String answer;
+      final count = counts[index++];
+      String? answer;
       if (type == null) {
         answer = 'DESCRIPTION_INVALID';
       } else if (!fit(_manifest, type.schemaText, const []).fits) {
@@ -403,7 +515,12 @@ final class LiveApp {
             // resolution itself can fail here.
             AvroCodec(writer: type.schema, reader: parseTypeSchema(reader));
           }
-          answer = _userTakes.contains(name) ? 'ACCEPT' : 'NOT_WANTED';
+          if (_askUser) {
+            answer = null;
+            waiting.add((type: type, count: count));
+          } else {
+            answer = _userTakes.contains(name) ? 'ACCEPT' : 'NOT_WANTED';
+          }
         } on AxtException {
           answer = 'DOES_NOT_RESOLVE';
         } on ResolutionException {
@@ -423,8 +540,41 @@ final class LiveApp {
         _current.remove(name);
       }
     }
+    if (waiting.isNotEmpty) {
+      _waitingOffers[offerId] = answers;
+      return Received(waiting: (offerId: offerId, types: waiting));
+    }
+    final done = answers.cast<String, String>();
+    _peerOffers[offerId] = _PeerOffer(offerId, done);
+    return Received(replies: await _answer(offerId, done));
+  }
+
+  /// The user's answer to the offer [offerId] that waits: it takes the
+  /// types of [accepted], and declines the others as `NOT_WANTED`. Gives
+  /// the answers to send; none for an offer that does not wait.
+  Future<List<Uint8List>> answerOffer(
+    String offerId,
+    Set<String> accepted,
+  ) async {
+    final waiting = _waitingOffers.remove(offerId);
+    if (waiting == null) return const [];
+    final answers = {
+      for (final MapEntry(key: name, :value) in waiting.entries)
+        name: value ?? (accepted.contains(name) ? 'ACCEPT' : 'NOT_WANTED'),
+    };
+    for (final MapEntry(key: name, value: answer) in answers.entries) {
+      final current = _current[name];
+      if (current == null || current.offerId != offerId) continue;
+      _current[name] = _Current(
+        offerId,
+        name,
+        current.schema,
+        current.text,
+        accepted: answer == 'ACCEPT',
+      );
+    }
     _peerOffers[offerId] = _PeerOffer(offerId, answers);
-    return Received(replies: await _answer(offerId, answers));
+    return _answer(offerId, answers);
   }
 
   Future<List<Uint8List>> _answer(
@@ -475,16 +625,26 @@ final class LiveApp {
         names.any((n) => !(_offerTypes[offerId] ?? const {}).contains(n))) {
       throw _Rejected(ErrorCode.invalidMessage);
     }
+    final accepted = <String>[];
+    final declined = <String, String>{};
     for (var i = 0; i < names.length; i++) {
       final name = names[i];
       if (!offered.contains(name)) continue;
       final own = _ownOffers[name]!;
       if (own.answers.containsKey(name)) continue;
-      own.answers[name] = envelope.kind == Kind.accept
+      final answer = envelope.kind == Kind.accept
           ? 'ACCEPT'
           : ((body['types']! as List<Object?>)[i]! as Map)['reason'] as String;
+      own.answers[name] = answer;
+      if (answer == 'ACCEPT') {
+        accepted.add(name);
+      } else {
+        declined[name] = answer;
+      }
     }
-    return Received();
+    return Received(
+      answer: (offerId: offerId, accepted: accepted, declined: declined),
+    );
   }
 
   final Set<String> _madeOffers = {};
@@ -520,6 +680,7 @@ final class LiveApp {
     if (records.isEmpty || records.length > 4096) {
       throw _Rejected(ErrorCode.invalidMessage);
     }
+    final acks = <({String id, int version, Outcome outcome})>[];
     for (final entry in records) {
       final slot = '${recordKey(entry['id']! as String)}/${entry['version']}';
       final outcome = Outcome.values.firstWhere(
@@ -533,31 +694,38 @@ final class LiveApp {
           (outcome == Outcome.withdrawn && had == Outcome.kept)) {
         _outcomes[slot] = outcome;
       }
+      acks.add((
+        id: entry['id']! as String,
+        version: entry['version']! as int,
+        outcome: outcome,
+      ));
     }
-    return Received();
+    return Received(acks: acks);
   }
 
-  void _onError(Envelope envelope) {
+  String? _onError(Envelope envelope) {
     final Map<String, Object?> body;
     try {
       body = decodeBody(Kind.error, envelope.body)! as Map<String, Object?>;
     } on AxtException {
-      return;
+      return null;
     }
-    if (!_same(body['to']! as Uint8List, key)) return;
+    if (!_same(body['to']! as Uint8List, key)) return null;
     final record = body['record'] as Map<String, Object?>?;
     if (record != null) {
       try {
         if (_outcomes.containsKey(
           '${recordKey(record['id']! as String)}/${record['version']}',
         )) {
-          return;
+          return null;
         }
       } on AxtException {
         // An id that is no UUID has no outcome.
       }
     }
-    _errors.add(body['code']! as String);
+    final code = body['code']! as String;
+    _errors.add(code);
+    return code;
   }
 
   bool _acceptedAny() => _current.values.any((c) => c.accepted);
@@ -576,7 +744,7 @@ final class LiveApp {
       throw _Rejected(e.code);
     }
     if (ref.version < 1) throw _Rejected(ErrorCode.versionInvalid);
-    final held = _held[id];
+    final held = await _records.held(id);
     String? type;
     Schema? writer;
     switch (kind) {
@@ -634,19 +802,20 @@ final class LiveApp {
     }
     final applied = applyRecordMessage(
       held: held,
-      current: _values[id],
+      current: held?.state == HeldState.there
+          ? await _records.current(id)
+          : null,
       kind: switch (kind) {
         Kind.data => RecordKind.data,
         Kind.delete => RecordKind.delete,
         _ => RecordKind.withdraw,
       },
       version: ref.version,
-      policy: const RecordPolicy(),
+      policy: _records.policy,
       type: type,
       value: value,
     );
-    _held[id] = applied.held;
-    _values[id] = applied.value;
+    await _records.keep(id, ref.id, applied, held, writer);
     _owedAcks.add((
       id: ref.id,
       version: ref.version,
@@ -707,6 +876,10 @@ final class LiveApp {
   /// Whether it has an accepted offer of [type].
   bool accepted(String type) => _ownOffers[type]?.answers[type] == 'ACCEPT';
 
+  /// Whether it has an accepted offer of any type.
+  bool get acceptedAny =>
+      _ownOffers.entries.any((e) => e.value.answers[e.key] == 'ACCEPT');
+
   /// The outcome it holds for its record message [id] and [version].
   Outcome? outcomeOf(String id, int version) {
     try {
@@ -716,13 +889,31 @@ final class LiveApp {
     }
   }
 
-  /// What it holds of the other app's record [id].
+  /// What it holds of the other app's record [id], with its records in
+  /// memory.
   HeldRecord? record(String id) {
+    final records = _records;
+    if (records is! _MemoryRecords) return null;
     try {
-      return _held[recordKey(id)];
+      return records.heldRecords[recordKey(id)];
     } on AxtException {
       return null;
     }
+  }
+
+  /// The `ERROR` `TOO_LARGE` for a discarded message with the SHA-256
+  /// [hash], or null before the other app's `MANIFEST` (section 8.3).
+  Future<Uint8List?> tooLarge(Uint8List hash) async {
+    if (!_signedManifest) return null;
+    return _send('axt.Error', Kind.error, {
+      'to': peer,
+      'code': ErrorCode.tooLarge.code,
+      'message_hash': hash,
+      'record': null,
+      'fingerprint': null,
+      'field': null,
+      'detail': '',
+    });
   }
 
   /// The codes of the `ERROR` messages about its own messages it has taken.
