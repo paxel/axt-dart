@@ -199,7 +199,7 @@ void main() {
     });
 
     test('an offer needs an id', () async {
-      final d = await device(siblings: const []);
+      final d = await device(siblings: [sibling.hex]);
       d.at(1000, [1, 2]);
       expect(
         () => d.userChange(x, type, ChangeAction.create, {
