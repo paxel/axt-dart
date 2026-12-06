@@ -1,5 +1,5 @@
 name: axt_protocol
-version: 0.3.0
+version: 0.3.1
 description: >-
   The Dart library of AXT (Avro eXchange Transfer), the open standard for small
   apps to exchange typed records. Conforms to AXT 0.2.0.
