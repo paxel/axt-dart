@@ -1074,4 +1074,41 @@ void main() {
     // its own.
     expect(fields.toSet(), {'links', 'links/$r1', 'links/$r2'});
   });
+
+  test('the owner\'s discard, take back, keep and give up reach the other '
+      'device of the set', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    final other = await open(c, 'Other');
+    await join(first, second);
+    final id = newRecordId();
+    const sent = {'text': 'from c', 'note': ''};
+    await sendLive(other, first, [OutgoingRecord(id, memo, sent)]);
+    // The second device shows [expected] after a connection with the first.
+    Future<void> synced(Map<String, Object?>? expected) async {
+      final (near, _, _, ended) = await connect(first, second);
+      await until(() => equals(expected).matches(second.data[id], {}));
+      await near.close();
+      await ended;
+    }
+
+    await first.node.changeReceived(c.hex, id, {...sent, 'note': 'mine'});
+    await synced({...sent, 'note': 'mine'});
+    await first.node.discardReceived(c.hex, id, ['note', 'text']);
+    await synced(sent);
+
+    await first.node.deleteReceived(c.hex, id);
+    await synced(null);
+    await first.node.undeleteReceived(c.hex, id);
+    await synced(sent);
+
+    // The sender deletes the record the owner changed: the owner keeps it,
+    // then gives it up.
+    await first.node.changeReceived(c.hex, id, {...sent, 'note': 'mine'});
+    await sendLive(other, first, [OutgoingRecord.deleted(id)]);
+    await first.node.keepReceived(c.hex, id);
+    await synced({...sent, 'note': 'mine'});
+    await first.node.giveUpReceived(c.hex, id);
+    await synced(null);
+  });
 }

@@ -613,6 +613,47 @@ final class AxtNode {
   Future<void> deleteReceived(String sender, String id) =>
       _ownerStep(sender, id, 'delete', (_, _) => const {});
 
+  /// Reports that the app's user went back to what [sender] sent for the
+  /// [fields] of the received record [id], which the user had changed
+  /// (`spec/sync.md`, section 21.2); a field the user did not change is
+  /// passed over.
+  ///
+  /// Throws as [changeReceived].
+  Future<void> discardReceived(String sender, String id, List<String> fields) =>
+      _ownerStep(
+        sender,
+        id,
+        'discard',
+        (_, owner) => {
+          for (final name in fields)
+            if (owner?.fields[name]?.value != null) name: Uint8List(0),
+        },
+      );
+
+  /// Reports that the app's user took back their deletion of the received
+  /// record [id] of [sender] (`spec/sync.md`, section 21.2).
+  ///
+  /// Throws as [changeReceived].
+  Future<void> undeleteReceived(String sender, String id) =>
+      _ownerStep(sender, id, 'take_back', (_, _) => const {});
+
+  /// Reports that the app's user keeps the received record [id] of
+  /// [sender] although its sender deleted or withdrew it (`spec/sync.md`,
+  /// section 21.2); nothing happens where the record is not deleted by its
+  /// sender or holds no change of the user.
+  ///
+  /// Throws as [changeReceived].
+  Future<void> keepReceived(String sender, String id) =>
+      _ownerStep(sender, id, 'keep', (_, _) => const {});
+
+  /// Reports that the app's user gives up keeping the received record [id]
+  /// of [sender], and takes its sender's deletion after all (`spec/sync.md`,
+  /// section 21.2); nothing happens without a keep.
+  ///
+  /// Throws as [changeReceived].
+  Future<void> giveUpReceived(String sender, String id) =>
+      _ownerStep(sender, id, 'give_up', (_, _) => const {});
+
   Future<AxtListener> listen({
     required RecordHandlers handlers,
     InternetAddress? address,

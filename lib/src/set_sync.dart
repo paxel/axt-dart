@@ -243,7 +243,9 @@ extension _SetSync on AxtNode {
           throw ArgumentError.value(id, 'id', 'no record of $sender');
         }
         final given = values(layer, device.ownerLayers[(sender, id)]);
-        if (action == 'set' && given.isEmpty) return const [];
+        if ((action == 'set' || action == 'discard') && given.isEmpty) {
+          return const [];
+        }
         return (await device.layerChange(sender, id, action, given)).$2;
       }),
     );
