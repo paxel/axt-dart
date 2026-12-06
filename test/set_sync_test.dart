@@ -453,4 +453,40 @@ void main() {
     expect(message.kind, Kind.data);
     expect(message.value, value);
   });
+
+  test('a step takes no stamp when the clock is past every stamp', () async {
+    var now = DateTime.now();
+    final node = await AxtNode.open(
+      store: MemoryStore(),
+      signingSeed: a.seed,
+      manifest: manifest('Notes'),
+      readers: [memo],
+      clock: () => now,
+    );
+    final other = await open(c, 'Other');
+    final id = newRecordId();
+    final value = {'text': 'one', 'note': 'n'};
+    await node.create(id, memo, value);
+    Future<void> file(List<OutgoingRecord> shared) async => other.node.apply(
+      await other.node.inspect(
+        await node.writeFile(shared, receiver: c.public),
+      ),
+      acceptSender: true,
+      onRecord: other.handlers.onRecord,
+      currentValue: other.handlers.currentValue,
+    );
+    await file([OutgoingRecord(id, memo, value)]);
+    await file(const []);
+    // From 2^47 milliseconds on, a stamp is above the largest long
+    // (sync.md, section 2.2).
+    now = DateTime.fromMillisecondsSinceEpoch(1 << 47, isUtc: true);
+    await expectLater(
+      node.create(newRecordId(), memo, value),
+      throwsStateError,
+    );
+    await expectLater(
+      node.writeFile([OutgoingRecord(id, memo, value)], receiver: c.public),
+      throwsStateError,
+    );
+  });
 }
