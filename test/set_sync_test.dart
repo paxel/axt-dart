@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:avro/avro.dart';
 import 'package:axt_protocol/axt_protocol.dart';
-import 'package:axt_protocol/src/envelope.dart' show Kind;
+import 'package:axt_protocol/src/envelope.dart' show Kind, axtSchema;
 import 'package:axt_protocol/src/siblings.dart' show SetDevice;
 import 'package:axt_protocol/src/sync.dart'
     show FieldState, SyncState, composeRecord, orderValue;
@@ -947,6 +947,60 @@ void main() {
     await until(() => second.changes.length == 2);
     expect(second.changes.last.kind, RecordChangeKind.deleted);
     expect(second.data[id], isNull);
+    await near.close();
+    await ended;
+  });
+
+  test('after a removal in its set, a device sends its chain to an app it '
+      'knows only by forwards', () async {
+    final third = await TestKey.named('set sync third device');
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    final removed = await open(third, 'Notes');
+    final other = await open(c, 'Other');
+    await join(first, second);
+    await join(first, removed);
+    await sendLive(other, first, [
+      OutgoingRecord(newRecordId(), memo, {'text': 'from c', 'note': ''}),
+    ]);
+    var (near, _, _, ended) = await connect(first, second);
+    await until(() => second.changes.isNotEmpty);
+    await near.close();
+    await ended;
+
+    // The first device removes the third, and the second takes the removal
+    // from a file of the first.
+    final chain = jsonDecode(utf8.decode(first.store.data['chain']!)) as List;
+    first.store.data['chain'] = utf8.encode(
+      jsonEncode([
+        ...chain,
+        {
+          r'$bytes': toHex(
+            await signedMessage(
+              a,
+              Kind.deviceRemove,
+              AvroCodec(writer: axtSchema('axt.DeviceRemove'))
+                  .encodeSingleObject({'device': third.public}),
+            ),
+          ),
+        },
+      ]),
+    );
+    await second.node.apply(
+      await second.node.inspect(await first.node.writeFile(const [])),
+      acceptSender: false,
+      onRecord: second.handlers.onRecord,
+      currentValue: second.handlers.currentValue,
+    );
+
+    // The other app learns of the removal from the second device.
+    (near, _, _, ended) = await connect(second, other);
+    await until(() {
+      final now = jsonDecode(
+        utf8.decode(other.store.data['sender/${a.hex}']!),
+      ) as Map<String, Object?>;
+      return (now['removed']! as List).contains(third.hex);
+    });
     await near.close();
     await ended;
   });
