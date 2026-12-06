@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.3.0]
 
+### Added
+- `RecordChange.kind` says whether a received record changed, was deleted, is there again, or was withdrawn ([axtdrt-1027](https://github.com/paxel/axt-dart/issues/36)).
+
 ### Fixed
 - The patterns of other apps' descriptions are kept compiled up to a bound, so a peer cannot make the app's memory grow without end ([axtdrt-1026](https://github.com/paxel/axt-dart/issues/35)).
 

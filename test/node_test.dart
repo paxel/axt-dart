@@ -135,6 +135,7 @@ void main() {
     final first = await read(file);
     expect(first.records.single.result, 'APPLIED');
     expect(changes.single.value, {'text': 'vet', 'note': ''});
+    expect(changes.single.kind, RecordChangeKind.changed);
     expect((await reader.inspect(file)).firstContact, isFalse);
     expect((await read(file)).records.single.result, 'DUPLICATE');
 
@@ -144,12 +145,14 @@ void main() {
     ], receiver: b.public);
     expect((await read(file)).records.single.result, 'MERGED');
     expect(held[id], {'text': 'vet at 10', 'note': 'mine'});
+    expect(changes.last.kind, RecordChangeKind.changed);
 
     // The user discards the change; the withdrawal then removes the copy.
     held[id] = {'text': 'vet at 10', 'note': ''};
     file = await sender.writeFile([], receiver: b.public);
     expect((await read(file)).records.single.result, 'WITHDRAWN');
     expect(held[id], isNull);
+    expect(changes.last.kind, RecordChangeKind.withdrawn);
     file = await sender.writeFile([], receiver: b.public);
     expect((await read(file)).records.single.result, 'DUPLICATE');
 
@@ -157,13 +160,20 @@ void main() {
       OutgoingRecord(id, memo, {'text': 'back', 'note': ''}),
     ], receiver: b.public);
     expect((await read(file)).records.single.result, 'APPLIED');
+    expect(changes.last.kind, RecordChangeKind.undeleted);
     file = await sender.writeFile([
       OutgoingRecord.deleted(id),
     ], receiver: b.public);
     expect((await read(file)).records.single.result, 'APPLIED');
     expect(held[id], isNull);
+    expect(changes.last.kind, RecordChangeKind.deleted);
+    file = await sender.writeFile([
+      OutgoingRecord(id, memo, {'text': 'again', 'note': ''}),
+    ], receiver: b.public);
+    expect((await read(file)).records.single.result, 'APPLIED');
+    expect(changes.last.kind, RecordChangeKind.undeleted);
     file = await sender.writeFile([], receiver: b.public);
-    expect((await read(file)).records, isEmpty);
+    expect((await read(file)).records.single.result, 'WITHDRAWN');
   });
 
   test('an export has no withdrawals and a record that does not fit', () async {

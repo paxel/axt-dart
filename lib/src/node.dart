@@ -46,6 +46,21 @@ abstract interface class AxtStore {
   Future<T> transaction<T>(Future<T> Function() body);
 }
 
+/// What happened to a received record, as the app sees it.
+enum RecordChangeKind {
+  /// The record is new, or its value changed.
+  changed,
+
+  /// The record was deleted; the change has no value.
+  deleted,
+
+  /// The record was deleted or withdrawn, and is there again.
+  undeleted,
+
+  /// The sender withdrew the record; the change has no value.
+  withdrawn,
+}
+
 /// What the app gets for one received record that changed what it holds.
 final class RecordChange {
   const RecordChange({
@@ -54,6 +69,7 @@ final class RecordChange {
     required this.type,
     required this.value,
     required this.outcome,
+    required this.kind,
   });
 
   /// The sender, by the key it was first accepted with.
@@ -71,6 +87,9 @@ final class RecordChange {
 
   /// `APPLIED`, `MERGED` or `WITHDRAWN`.
   final Outcome outcome;
+
+  /// What happened to the record.
+  final RecordChangeKind kind;
 }
 
 /// A record of the app's own, as it hands it to the library to send.
@@ -449,6 +468,7 @@ final class AxtNode {
           ? await currentValue(sender, id)
           : null;
     }
+    final before = {for (final e in held.entries) e.key: e.value.state};
     final reader = FileReader(
       manifest: _manifestValue,
       readers: _readers,
@@ -485,12 +505,23 @@ final class AxtNode {
             type: applied.held.type,
             value: applied.value,
             outcome: applied.outcome,
+            kind: _kindOf(applied, before[id]),
           ),
         );
       }
     }
     return FileResult(true, results);
   });
+
+  /// What happened to a record that was [before] in the receiver, as the
+  /// app sees it.
+  static RecordChangeKind _kindOf(Applied applied, HeldState? before) {
+    if (applied.outcome == Outcome.withdrawn) return RecordChangeKind.withdrawn;
+    if (applied.value == null) return RecordChangeKind.deleted;
+    return before == null || before == HeldState.there
+        ? RecordChangeKind.changed
+        : RecordChangeKind.undeleted;
+  }
 
   /// The schema a received record was decoded with: the reader's, or the
   /// writer's.

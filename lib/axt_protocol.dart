@@ -16,6 +16,7 @@ export 'src/node.dart'
         OutgoingRecord,
         RecordAddress,
         RecordChange,
+        RecordChangeKind,
         newRecordId;
 export 'src/type_description.dart' show TypeDescription;
 export 'src/records.dart'
