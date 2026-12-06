@@ -4423,6 +4423,18 @@ final class SetDevice {
     );
   }
 
+  /// The sender's layer of the record [id] of the sender with the key
+  /// [signer], or null.
+  SenderLayer? senderLayer(String signer, String id) =>
+      _senderOf(signer)?.records[uuidKey(id) ?? ''];
+
+  /// The states of the owner's layers, by the key by which the device
+  /// first knew each sender and the id of the record.
+  Map<(String, String), SyncState> get ownerLayers => {
+    for (final MapEntry(:key, :value) in _layers.entries)
+      (_senders[key.serial]!.first, _idOf(key)): value.state,
+  };
+
   /// The owner's layer of the record [id] of [sender], or null.
   SetRecord? layerOf(OtherSender sender, String id) =>
       _layers[(serial: sender.serial, key: uuidKey(id) ?? '')];

@@ -228,6 +228,30 @@ extension _SetSync on AxtNode {
     });
   }
 
+  /// A change of the app's user to the received record [id] of [sender]
+  /// (`spec/sync.md`, section 21.2): [action] on the set device with the
+  /// field values [values] gives; one step in one transaction.
+  Future<void> _ownerStep(
+    String sender,
+    String id,
+    String action,
+    Map<String, Uint8List> Function(SenderLayer layer) values,
+  ) async {
+    await _checkNotRemoved();
+    final sent = await _transaction(
+      () => _setStep((device, _) async {
+        final layer = device.senderLayer(sender, id);
+        if (layer == null) {
+          throw ArgumentError.value(id, 'id', 'no record of $sender');
+        }
+        final given = values(layer);
+        if (action == 'set' && given.isEmpty) return const [];
+        return (await device.layerChange(sender, id, action, given)).$2;
+      }),
+    );
+    _toSiblings(sent);
+  }
+
   /// The key in the `to` of the body of [message], as hexadecimal text.
   static String _addresseeOf(Uint8List message) {
     final envelope = decodeMessage(message);
@@ -319,6 +343,49 @@ extension _SetSync on AxtNode {
     }
     if (reader == null) return const {};
     return sync.composeRecord(state, reader, (fp) => _schemaOf(device, fp));
+  }
+
+  /// Hands the app every received record whose owner's layer a sibling
+  /// changed since [before], the states of the layers then, as the set
+  /// device shows it (`spec/sync.md`, sections 21 and 22.1).
+  Future<void> _tellOwnerChanges(
+    SetDevice device,
+    Map<(String, String), sync.SyncState> before,
+    Future<void> Function(RecordChange change) onRecord,
+  ) async {
+    for (final MapEntry(key: (signer, id), :value)
+        in device.ownerLayers.entries) {
+      if (identical(before[(signer, id)], value)) continue;
+      final layer = device.senderLayer(signer, id)!;
+      final shown = device.shownOf(device.senderInfo(signer)!.sender, id);
+      Map<String, Object?>? composed;
+      if (shown.record == sync.Shown.there || shown.record == sync.Shown.kept) {
+        final text = layer.schema ?? layer.beside!.schema!;
+        final writer = parseTypeSchema(text) as RecordSchema;
+        final reader = _typeNamed(device, sync.recordName(writer)!)?.schema;
+        composed = sync.composeRecord(
+          sync.SyncState({
+            for (final MapEntry(key: name, value: v) in shown.fields.entries)
+              name: sync.FieldState(v.value, v.schema, 1, Uint8List(32)),
+          }),
+          reader ?? writer,
+          (fp) =>
+              _hex(fp) == fingerprintOf(text) ? writer : _schemaOf(device, fp),
+        );
+      }
+      await onRecord(
+        RecordChange(
+          sender: signer,
+          id: id,
+          type: layer.type ?? layer.beside?.type,
+          value: composed,
+          outcome: Outcome.applied,
+          kind: composed == null
+              ? RecordChangeKind.deleted
+              : RecordChangeKind.changed,
+        ),
+      );
+    }
   }
 
   /// Hands the app every record of [device] whose value or presence changed

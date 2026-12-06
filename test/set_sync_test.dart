@@ -846,4 +846,41 @@ void main() {
     expect(await send(), Outcome.applied);
     expect(other.data[id], {'text': 'one', 'note': ''});
   });
+
+  test('what the owner changes in a received record reaches the other '
+      'device of the set', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    final other = await open(c, 'Other');
+    await join(first, second);
+    final id = newRecordId();
+    await sendLive(other, first, [
+      OutgoingRecord(id, memo, {'text': 'from c', 'note': ''}),
+    ]);
+    await expectLater(
+      first.node.changeReceived(c.hex, newRecordId(), const {}),
+      throwsArgumentError,
+    );
+    await first.node.changeReceived(c.hex, id, {
+      'text': 'from c',
+      'note': 'mine',
+    });
+    // Nothing differs from what the sender sent: no change.
+    await first.node.changeReceived(c.hex, id, {'text': 'from c'});
+    var (near, _, _, ended) = await connect(first, second);
+    await until(() => second.data[id]?['note'] == 'mine');
+    expect(second.changes.last.sender, c.hex);
+    expect(second.data[id], {'text': 'from c', 'note': 'mine'});
+    await near.close();
+    await ended;
+
+    await second.node.deleteReceived(c.hex, id);
+    first.changes.clear();
+    (near, _, _, ended) = await connect(second, first);
+    await until(() => first.changes.isNotEmpty);
+    expect(first.changes.single.kind, RecordChangeKind.deleted);
+    expect(first.changes.single.value, isNull);
+    await near.close();
+    await ended;
+  });
 }

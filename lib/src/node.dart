@@ -28,7 +28,8 @@ import 'qr.dart';
 import 'record_decoder.dart' show decodeRecord, parseTypeSchema;
 import 'records.dart';
 import 'relation_index.dart';
-import 'siblings.dart' show OnDelete, SetDevice, SetRecord, uuidKey;
+import 'siblings.dart'
+    show OnDelete, SenderLayer, SetDevice, SetRecord, fingerprintOf, uuidKey;
 import 'signing.dart';
 import 'sync.dart' as sync;
 import 'type_description.dart';
@@ -567,6 +568,37 @@ final class AxtNode {
   /// With [join], the listener's code is a join code, by which a new device
   /// of the app's user joins the app's set: a connection to it brings
   /// [JoinRequested] for one new device (`spec/transports.md`, section 4.7).
+  /// Reports that the app's user changed the received record [id] of
+  /// [sender] to [value]: the fields that differ from what the sender sent
+  /// go to the other devices of the set as the owner's values
+  /// (`spec/sync.md`, section 21).
+  ///
+  /// Throws [ArgumentError] for a record the app does not hold of
+  /// [sender], and [AxtException] `DEVICE_REJECTED` on a removed device.
+  Future<void> changeReceived(
+    String sender,
+    String id,
+    Map<String, Object?> value,
+  ) => _ownerStep(sender, id, 'set', (layer) {
+    final writer = parseTypeSchema(layer.schema!);
+    return {
+      for (final MapEntry(key: name, value: bytes) in layer.values.entries)
+        if (value.containsKey(name))
+          if (AvroCodec(writer: sync.fieldNamed(writer, name)!.schema)
+                  .encode(value[name])
+              case final given when !sync.sameBytes(given, bytes))
+            name: given,
+    };
+  });
+
+  /// Reports that the app's user deleted the received record [id] of
+  /// [sender]; the other devices of the set take the deletion
+  /// (`spec/sync.md`, section 21).
+  ///
+  /// Throws as [changeReceived].
+  Future<void> deleteReceived(String sender, String id) =>
+      _ownerStep(sender, id, 'delete', (_) => const {});
+
   Future<AxtListener> listen({
     required RecordHandlers handlers,
     InternetAddress? address,

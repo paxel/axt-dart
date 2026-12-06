@@ -688,6 +688,7 @@ final class AxtConnection {
           for (final MapEntry(:key, :value) in device.records.entries)
             key: value.state,
         };
+        final layers = device.ownerLayers;
         final (outcome, out) = await device.receive(message, peer);
         final sent = [...out];
         if (kind == Kind.forward && outcome == 'APPLIED') {
@@ -701,6 +702,7 @@ final class AxtConnection {
           sent.addAll(await device.reconnect(peer));
         }
         await node._tellApp(device, before, _handlers.onRecord);
+        await node._tellOwnerChanges(device, layers, _handlers.onRecord);
         return sent;
       }),
     );
