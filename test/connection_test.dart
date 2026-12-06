@@ -1055,4 +1055,67 @@ void removalTests() {
     await raw.close();
     await listen.close();
   }, timeout: const Timeout(Duration(seconds: 60)));
+
+  /// A raw connection of [key] to a join listener of [to], opened.
+  Future<
+    (LocalConnection, StreamIterator<LocalEvent>, AxtConnection, AxtListener)
+  >
+  rawToJoin(App to, TestKey key) async {
+    final listen = await to.node.listen(
+      handlers: to.handlers,
+      address: loopback,
+      join: true,
+    );
+    final incoming = listen.connections.first;
+    final raw = await LocalConnection.connect(
+      addresses: [loopback],
+      port: listen.port,
+      seed: key.seed,
+    );
+    final rawEvents = StreamIterator(raw.events);
+    await rawEvents.moveNext();
+    return (raw, rawEvents, await incoming, listen);
+  }
+
+  test('a DEVICE_JOIN whose proof does not verify is rejected', () async {
+    final member = await app(a, 'Notes');
+    final (raw, rawEvents, connection, listen) = await rawToJoin(member, c);
+    final ended = eventsUntilEnd(connection);
+    raw.send(await deviceJoin(c, a, proof: Uint8List(64)));
+    Envelope? error;
+    while (error == null && await rawEvents.moveNext()) {
+      if (rawEvents.current case LocalMessage(:final message)) {
+        final envelope = decodeMessage(message);
+        if (envelope.kind == Kind.error) error = envelope;
+      }
+    }
+    final body = decodeBody(Kind.error, error!.body) as Map<String, Object?>;
+    expect(body['code'], ErrorCode.deviceRejected.code);
+    expect((await ended).last, isA<ConnectionEnded>());
+    await raw.close();
+    await listen.close();
+  });
+
+  test('a DEVICE_JOIN of a key of the set is answered with the chain, '
+      'each time', () async {
+    final member = await app(a, 'Notes');
+    final device = await app(b, 'Notes');
+    await join(member, device);
+    final (raw, rawEvents, connection, listen) = await rawToJoin(member, b);
+    final joinMessage = await deviceJoin(b, a);
+    raw.send(joinMessage);
+    Future<void> chain() async {
+      while (await rawEvents.moveNext()) {
+        if (rawEvents.current case LocalMessage(:final message)) {
+          if (decodeMessage(message).kind == Kind.deviceAdd) return;
+        }
+      }
+    }
+
+    await chain();
+    raw.send(joinMessage);
+    await chain();
+    await raw.close();
+    await listen.close();
+  });
 }
