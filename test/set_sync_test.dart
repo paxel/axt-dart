@@ -673,7 +673,7 @@ void main() {
 
   /// [other] sends [records] to [app] in a live connection, after an offer
   /// of memos that [app] takes; ends when [app] acknowledged them.
-  Future<void> sendLive(
+  Future<List<({String id, int version, Outcome outcome})>> sendLive(
     App other,
     App app,
     List<OutgoingRecord> records,
@@ -710,10 +710,11 @@ void main() {
     await far.answerOffer(offerId, {'org.example.Memo'});
     await next<OfferAnswered>(nearEvents);
     await near.send(records);
-    await next<RecordsAcknowledged>(nearEvents);
+    final acks = await next<RecordsAcknowledged>(nearEvents);
     await near.close();
     while (await farEvents.moveNext().timeout(_wait)) {}
     await listener.close();
+    return acks.records;
   }
 
   test('a record another app sends to one device reaches the other device '
@@ -822,5 +823,27 @@ void main() {
     now = now.add(const Duration(days: 3));
     await (await node()).create(newRecordId(), memo, {'text': '', 'note': ''});
     expect(day(), 4);
+  });
+
+  test('a STALE of another app gives a lone device a version above the '
+      'other app\'s', () async {
+    final app = await open(a, 'Notes');
+    final other = await open(c, 'Other');
+    final id = newRecordId();
+    await app.node.create(id, memo, {'text': 'one', 'note': ''});
+    final backup = MemoryStore()..data.addAll(app.store.data);
+    await app.node.change(id, {'text': 'two', 'note': ''});
+    await sendLive(app, other, [
+      OutgoingRecord(id, memo, const {'text': 'two', 'note': ''}),
+    ]);
+
+    // The device restored the backup, from before its change.
+    final restored = await open(a, 'Notes', backup);
+    Future<Outcome> send() async => (await sendLive(restored, other, [
+      OutgoingRecord(id, memo, const {'text': 'one', 'note': ''}),
+    ])).single.outcome;
+    expect(await send(), Outcome.stale);
+    expect(await send(), Outcome.applied);
+    expect(other.data[id], {'text': 'one', 'note': ''});
   });
 }

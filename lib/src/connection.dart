@@ -598,6 +598,10 @@ final class AxtConnection {
       _records.sender = receiver.currentSenderOf(_hex(_peer!))?.name ?? '';
       final received = await live.receive(message);
       await node._saveSenders(receiver);
+      final forwards = [
+        for (final (:id, :receiverVersion) in received.stale)
+          ...await node._staleOf(id, receiverVersion),
+      ];
       // What the app took from the other app goes on to its siblings
       // (sync.md, sections 17.2 and 20.3).
       final kind = decodeMessage(message).kind;
@@ -607,11 +611,12 @@ final class AxtConnection {
         Kind.data || Kind.delete || Kind.withdraw => received.outcome != null,
         _ => false,
       };
-      if (!taken) return (received, const <_ToSibling>[]);
+      if (!taken) return (received, forwards);
       final text = kind == Kind.data
           ? live.writerText(decodeMessage(message).body)
           : null;
-      return (received, await node._takeOfOther(message, text));
+      forwards.addAll(await node._takeOfOther(message, text));
+      return (received, forwards);
     });
     node._toSiblings(forwards);
     for (final reply in received.replies) {

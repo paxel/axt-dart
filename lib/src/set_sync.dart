@@ -217,6 +217,17 @@ extension _SetSync on AxtNode {
     );
   }
 
+  /// A `STALE` of another app for the app's record [id], with that app's
+  /// [receiverVersion] (`spec/sync.md`, section 5.3): a record of the set
+  /// goes on under a version above it. Runs in the caller's transaction.
+  Future<List<_ToSibling>> _staleOf(String id, int receiverVersion) async {
+    if (await _heldSet() == null) return const [];
+    return _setStep((device, _) async {
+      device.staleOf(id, receiverVersion);
+      return const [];
+    });
+  }
+
   /// The key in the `to` of the body of [message], as hexadecimal text.
   static String _addresseeOf(Uint8List message) {
     final envelope = decodeMessage(message);

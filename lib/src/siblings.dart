@@ -1599,6 +1599,32 @@ final class SetDevice {
     return (true, await _sendDue());
   }
 
+  /// A `STALE` of another app for the record [id] of the set, with that
+  /// app's [receiverVersion] (section 5.3): a device with siblings keeps the
+  /// version to pass until it has merged with them; a lone device takes a
+  /// new state stamp above it at once, under which the record goes again.
+  void staleOf(String id, int receiverVersion) {
+    final held = records[uuidKey(id) ?? ''];
+    if (held == null) return;
+    final done = stale(
+      receiverVersion: receiverVersion,
+      stateStamp: held.state.stateStamp,
+      siblingStamp: held.siblingStamp,
+      toPass: held.toPass,
+      counted: false,
+      sibling: siblings.isNotEmpty,
+      maySend: !heldBack(held),
+      nowMs: _clock.nowMs,
+      highest: highest,
+      r: _draw(),
+    );
+    highest = done.highest;
+    held.toPass = done.toPass;
+    if (done.resend case final stamp?) {
+      held.state = held.state.withStateStamp(stamp);
+    }
+  }
+
   // --- requests (section 11.3) ---
 
   Future<List<Uint8List>> _ask(String sibling) async {

@@ -37,6 +37,7 @@ final class Received {
     this.waiting,
     this.answer,
     this.acks = const [],
+    this.stale = const [],
     this.error,
   }) : replies = replies ?? [];
 
@@ -51,6 +52,10 @@ final class Received {
 
   /// The entries of an `ACK` of the app's own record messages.
   final List<({String id, int version, Outcome outcome})> acks;
+
+  /// The entries of an `ACK` with `STALE`, each with the other app's
+  /// receiver's version.
+  final List<({String id, int receiverVersion})> stale;
 
   /// The code of an `ERROR` about one of the app's own messages.
   final String? error;
@@ -704,6 +709,7 @@ final class LiveApp {
       throw _Rejected(ErrorCode.invalidMessage);
     }
     final acks = <({String id, int version, Outcome outcome})>[];
+    final stale = <({String id, int receiverVersion})>[];
     for (final entry in records) {
       final slot = '${recordKey(entry['id']! as String)}/${entry['version']}';
       final outcome = Outcome.values.firstWhere(
@@ -722,8 +728,14 @@ final class LiveApp {
         version: entry['version']! as int,
         outcome: outcome,
       ));
+      if (outcome == Outcome.stale) {
+        stale.add((
+          id: entry['id']! as String,
+          receiverVersion: entry['receiver_version']! as int,
+        ));
+      }
     }
-    return Received(acks: acks);
+    return Received(acks: acks, stale: stale);
   }
 
   String? _onError(Envelope envelope) {
