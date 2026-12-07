@@ -1,6 +1,6 @@
 {
  "format": 1,
- "specification": "0.2.0",
+ "specification": "0.4.0",
  "category": "records",
  "description": "A receiver applying the record messages of one sender: the version rule, deletions and tombstones, and its user's own changes; and the relations it holds, resolved across senders (spec/records.md).",
  "vectors": [

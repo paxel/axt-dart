@@ -45,4 +45,4 @@ export 'src/records.dart'
     show DeleteWithLocalChanges, LocalChanges, Outcome, RecordPolicy;
 
 /// The version of the AXT specification this library conforms to.
-const String axtVersion = '0.2.0';
+const String axtVersion = '0.4.0';
