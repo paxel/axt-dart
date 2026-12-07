@@ -8,6 +8,7 @@
 // - types/axt/example/v1/Note.1.json
 // - types/axt/example/v1/Person.1.json
 // - types/axt/example/v1/Pet.1.json
+// - types/axt/example/v1/Place.1.json
 // - types/axt/example/v1/Task.1.json
 
 import 'dart:typed_data';
@@ -2604,6 +2605,475 @@ enum PetSex {
     'MALE' => male,
     _ => throw ArgumentError.value(symbol, 'symbol', 'not a symbol of PetSex'),
   };
+}
+
+/// A place: a home, a practice, a shop or any other site with a name, an address and ways to reach it, to which records are linked by relations.
+final class Place {
+  const Place({
+    required this.name,
+    this.address,
+    required this.phones,
+    required this.emails,
+    required this.website,
+    this.position,
+    required this.geo,
+    required this.notes,
+    required this.relations,
+    required this.extensions,
+  });
+
+  /// The name of the place, as the user wrote it, such as Tierarztpraxis am Park or Foster home Weber. Empty when not given.
+  final String name;
+
+  /// The place's postal address; null when it has none.
+  final PlaceAddress? address;
+
+  /// The place's phone numbers, in the user's order. Empty when there are none.
+  final List<PlacePhone> phones;
+
+  /// The place's email addresses, in the user's order. Empty when there are none.
+  final List<PlaceEmail> emails;
+
+  /// The place's website, as an http or https URL. Empty when it has none.
+  final String website;
+
+  /// Where the place is on the earth, as latitude and longitude in degrees of WGS 84; null when not known. When geo holds a point of WGS 84, position holds its latitude and longitude.
+  final PlacePosition? position;
+
+  /// Where the place is, as a geo URI of RFC 5870, such as geo:52.5163,13.3777; it may give an altitude, an uncertainty and another reference system than WGS 84. Empty when not given. A sender whose geo URI is a point of WGS 84 also gives its latitude and longitude in position, and a receiver that understands geo URIs prefers this field.
+  final String geo;
+
+  /// Free notes on the place, as plain text; lines are separated by LF. Empty when there are none.
+  final String notes;
+
+  /// The relations of the record to other records and to things outside AXT (spec/types.md, section 8), in the order the user gave them. Empty when it has none.
+  final List<AxtRelation> relations;
+
+  /// The extensions of the record: records of the apps' own types that add fields of their own to it (spec/fields.md, section 12), at most one of each type. Empty when it has none.
+  final List<AxtExtension> extensions;
+
+  /// The schema of [Place] and the conversion from and to the generic values of AvroCodec.
+  static final AvroType<Place> avroType = AvroType<Place>(
+    schemaJson: '''{"axt.version":1,"doc":"A place: a home, a practice, a shop or any other site with a name, an address and ways to reach it, to which records are linked by relations.","fields":[{"default":"","doc":"The name of the place, as the user wrote it, such as Tierarztpraxis am Park or Foster home Weber. Empty when not given.","name":"name","type":"string"},{"default":null,"doc":"The place's postal address; null when it has none.","name":"address","type":["null",{"doc":"The place's postal address; null when it has none.","fields":[{"default":"","doc":"The street and house number, and further lines such as a flat or a c/o, separated by LF. Empty when not given.","name":"street","type":"string"},{"default":"","doc":"The postal code, such as 10115. Empty when not given.","name":"postal_code","type":"string"},{"default":"","doc":"The city, town or village. Empty when not given.","name":"locality","type":"string"},{"default":"","doc":"The state, province or county, where an address names one. Empty when not given.","name":"region","type":"string"},{"default":"","doc":"The country, as an upper-case code of ISO 3166-1 alpha-2, such as DE. Empty when not given.","name":"country","type":"string"}],"name":"PlaceAddress","type":"record"}]},{"default":[],"doc":"The place's phone numbers, in the user's order. Empty when there are none.","name":"phones","type":{"items":{"doc":"A phone number of a place.","fields":[{"default":"","doc":"What it is for, as the user wrote it, such as home, work or mobile. Empty when not given.","name":"label","type":"string"},{"default":"","doc":"The phone number in the international format of ITU-T E.164: a + and 2 to 15 digits, without spaces, such as +49301234567. Empty when not given.","name":"number","type":"string"}],"name":"PlacePhone","type":"record"},"type":"array"}},{"default":[],"doc":"The place's email addresses, in the user's order. Empty when there are none.","name":"emails","type":{"items":{"doc":"An email address of a place.","fields":[{"default":"","doc":"What it is for, as the user wrote it, such as home or work. Empty when not given.","name":"label","type":"string"},{"default":"","doc":"The email address, such as anna@example.org. Empty when not given.","name":"address","type":"string"}],"name":"PlaceEmail","type":"record"},"type":"array"}},{"default":"","doc":"The place's website, as an http or https URL. Empty when it has none.","name":"website","type":"string"},{"default":null,"doc":"Where the place is on the earth, as latitude and longitude in degrees of WGS 84; null when not known. When geo holds a point of WGS 84, position holds its latitude and longitude.","name":"position","type":["null",{"doc":"Where the place is on the earth, as latitude and longitude in degrees of WGS 84; null when not known. When geo holds a point of WGS 84, position holds its latitude and longitude.","fields":[{"doc":"The latitude in degrees of WGS 84, positive to the north, from -90 to 90.","name":"latitude","type":"double"},{"doc":"The longitude in degrees of WGS 84, positive to the east of Greenwich, from -180 to 180.","name":"longitude","type":"double"}],"name":"PlacePosition","type":"record"}]},{"default":"","doc":"Where the place is, as a geo URI of RFC 5870, such as geo:52.5163,13.3777; it may give an altitude, an uncertainty and another reference system than WGS 84. Empty when not given. A sender whose geo URI is a point of WGS 84 also gives its latitude and longitude in position, and a receiver that understands geo URIs prefers this field.","name":"geo","type":"string"},{"default":"","doc":"Free notes on the place, as plain text; lines are separated by LF. Empty when there are none.","name":"notes","type":"string"},{"default":[],"doc":"The relations of the record to other records and to things outside AXT (spec/types.md, section 8), in the order the user gave them. Empty when it has none.","name":"relations","type":{"items":{"axt.emoji":"🔗","axt.help":"A link to another entry or to something outside, such as the pet an appointment is for.","axt.help_translations":{"de":"Eine Verknüpfung mit einem anderen Eintrag oder mit etwas außerhalb, etwa mit dem Tier, für das ein Termin ist."},"axt.label":"Relation","axt.label_translations":{"de":"Verknüpfung"},"doc":"A relation: a link from the record that holds it to another record or to a thing outside AXT, of a kind, with information about the link. Defined in spec/fields.md, section 11.","fields":[{"axt.advanced":true,"axt.emoji":"🆔","axt.help":"The id of this relation.","axt.help_translations":{"de":"Die ID dieser Verknüpfung."},"axt.label":"Relation id","axt.label_translations":{"de":"Verknüpfungs-ID"},"doc":"The id of the relation, a UUID in lower-case hexadecimal, unique among the relations of the record that holds it and kept for as long as the relation exists.","name":"id","type":{"logicalType":"uuid","type":"string"}},{"axt.emoji":"🔖","axt.help":"What kind of link this is.","axt.help_translations":{"de":"Welche Art von Verknüpfung das ist."},"axt.label":"Kind","axt.label_translations":{"de":"Art"},"default":"axt.related","doc":"The kind of the relation, a name in a namespace, written like the full name of a type, such as org.example.catalog.patient. axt.related, the only kind AXT defines, says only that the two are related. A receiver shows a kind it does not know as a relation of that name.","name":"kind","type":"string"},{"axt.emoji":"🎯","axt.help":"What is linked.","axt.help_translations":{"de":"Was verknüpft ist."},"axt.label":"Target","axt.label_translations":{"de":"Ziel"},"doc":"What the relation points at: a record, or a thing outside AXT.","name":"target","type":[{"axt.emoji":"📄","axt.help":"An entry of this app or of another.","axt.help_translations":{"de":"Ein Eintrag dieser App oder einer anderen."},"axt.label":"Entry","axt.label_translations":{"de":"Eintrag"},"doc":"A record as the target of a relation: by its id and its sender.","fields":[{"axt.advanced":true,"axt.emoji":"🆔","axt.help":"The id of the linked entry.","axt.help_translations":{"de":"Die ID des verknüpften Eintrags."},"axt.label":"Entry id","axt.label_translations":{"de":"Eintrags-ID"},"doc":"The id of the target record.","name":"id","type":{"logicalType":"uuid","type":"string"}},{"axt.advanced":true,"axt.emoji":"🔑","axt.help":"The app the linked entry comes from.","axt.help_translations":{"de":"Die App, von der der verknüpfte Eintrag kommt."},"axt.label":"Sender","axt.label_translations":{"de":"Absender"},"default":null,"doc":"A key of the device set of the target record's sender. Null when the target is a record of the sender of the record that holds the relation.","name":"sender","type":["null",{"doc":"An Ed25519 public key in the encoding of RFC 8032. Defined in spec/keys.md.","name":"RelationRecordTargetSender","size":32,"type":"fixed"}]},{"axt.advanced":true,"axt.emoji":"🧩","axt.help":"The type of the linked entry.","axt.help_translations":{"de":"Der Typ des verknüpften Eintrags."},"axt.label":"Type","axt.label_translations":{"de":"Typ"},"default":"","doc":"The full name of the target record's type, which holds its major version, such as axt.example.v1.Pet. Empty when not known.","name":"type","type":"string"},{"axt.emoji":"💬","axt.help":"What to show for the linked entry.","axt.help_translations":{"de":"Was für den verknüpften Eintrag angezeigt wird."},"axt.label":"Display text","axt.label_translations":{"de":"Anzeigetext"},"default":"","doc":"A text to show for the target while the record itself is not at hand, such as its title. Empty when there is none.","name":"text","type":"string"}],"name":"RelationRecordTarget","type":"record"},{"axt.emoji":"🌐","axt.help":"Something that is not an entry, such as a web page.","axt.help_translations":{"de":"Etwas, das kein Eintrag ist, etwa eine Webseite."},"axt.label":"Outside thing","axt.label_translations":{"de":"Etwas außerhalb"},"doc":"A thing outside AXT as the target of a relation: by a URI.","fields":[{"axt.emoji":"🔗","axt.format":"uri","axt.help":"The address of the linked thing.","axt.help_translations":{"de":"Die Adresse des verknüpften Dings."},"axt.label":"URI","axt.label_translations":{"de":"URI"},"doc":"A URI of RFC 3986 that names the thing, of any scheme, such as https: or urn:. Not empty.","name":"uri","type":"string"},{"axt.emoji":"💬","axt.help":"What to show for the linked thing.","axt.help_translations":{"de":"Was für das verknüpfte Ding angezeigt wird."},"axt.label":"Display text","axt.label_translations":{"de":"Anzeigetext"},"default":"","doc":"A text to show for the thing, such as its name. Empty when there is none.","name":"text","type":"string"}],"name":"RelationOutsideTarget","type":"record"}]},{"axt.emoji":"📝","axt.help":"Something about this link.","axt.help_translations":{"de":"Etwas zu dieser Verknüpfung."},"axt.label":"Note","axt.label_translations":{"de":"Notiz"},"axt.multiline":true,"default":"","doc":"Free text about the link. Empty when there is none.","name":"note","type":"string"},{"axt.emoji":"▶️","axt.help":"When the link begins.","axt.help_translations":{"de":"Wann die Verknüpfung beginnt."},"axt.label":"From","axt.label_translations":{"de":"Ab"},"default":null,"doc":"When the link begins, such as the day a pet came to its keeper. Null when it has no beginning or it is not known.","name":"start","type":["null",{"doc":"A date and time on the wall clock, to the millisecond, either in a time zone of the IANA time zone database, with the offset from UTC and the instant as the writer's zone rules gave them, or floating, on the wall clock of wherever the user is, without zone, offset and instant. Defined in spec/time.md. Its schema never changes.","fields":[{"doc":"The year of the proleptic Gregorian calendar, 1 to 9999.","name":"year","type":"int"},{"doc":"The month, 1 (January) to 12 (December).","name":"month","type":"int"},{"doc":"The day of the month, 1 to the number of days of that month in that year.","name":"day","type":"int"},{"doc":"The hour on the wall clock, 0 to 23.","name":"hour","type":"int"},{"doc":"The minute, 0 to 59.","name":"minute","type":"int"},{"doc":"The second, 0 to 59; a leap second is not written as 60.","name":"second","type":"int"},{"doc":"The millisecond, 0 to 999.","name":"millisecond","type":"int"},{"default":null,"doc":"The name of the time zone in the IANA time zone database, such as Europe/Berlin. Null for a floating time; then offset_seconds and instant_ms are null as well.","name":"zone","type":["null","string"]},{"default":null,"doc":"The offset of the wall clock from UTC, in seconds, -64800 to 64800, as the writer's rules of the zone gave it at the instant, such as 3600 for 01:00 east of UTC. Null for a floating time, and only then.","name":"offset_seconds","type":["null","int"]},{"default":null,"doc":"The instant, in milliseconds since 1970-01-01T00:00:00Z without leap seconds: the wall clock read as if it were UTC, minus offset_seconds. Null for a floating time, and only then.","name":"instant_ms","type":["null","long"]}],"name":"DateTime","namespace":"axt","type":"record"}]},{"axt.emoji":"⏹️","axt.help":"When the link ends.","axt.help_translations":{"de":"Wann die Verknüpfung endet."},"axt.label":"Until","axt.label_translations":{"de":"Bis"},"default":null,"doc":"The first moment after the link, as for the end of an appointment. Null when it has no end or it is not known.","name":"end","type":["null","axt.DateTime"]},{"axt.advanced":true,"axt.emoji":"🗂️","axt.help":"Further details of the link.","axt.help_translations":{"de":"Weitere Angaben zur Verknüpfung."},"axt.label":"Details","axt.label_translations":{"de":"Details"},"default":{},"doc":"Further values that the kind of the relation needs, by names its kind gives them. Empty when there are none.","name":"attributes","type":{"type":"map","values":"string"}}],"name":"Relation","namespace":"axt","type":"record"},"type":"array"}},{"default":[],"doc":"The extensions of the record: records of the apps' own types that add fields of their own to it (spec/fields.md, section 12), at most one of each type. Empty when it has none.","name":"extensions","type":{"items":{"axt.emoji":"🧩","axt.help":"Further fields that an app adds to this entry.","axt.help_translations":{"de":"Weitere Felder, die eine App diesem Eintrag hinzufügt."},"axt.label":"Extension","axt.label_translations":{"de":"Erweiterung"},"doc":"An extension: one record of an app's own type that the app adds to a record of another type, such as the fields of its own that a cat-a-log adds to a Pet, held as the bytes of its single-object encoding. Defined in spec/fields.md, section 12.","fields":[{"axt.advanced":true,"axt.emoji":"🔖","axt.help":"The type of this extension.","axt.help_translations":{"de":"Der Typ dieser Erweiterung."},"axt.label":"Extension type","axt.label_translations":{"de":"Erweiterungstyp"},"doc":"The full name of the extension's record type, such as org.example.catalog.CatExtension, which holds its major version, of at most 256 bytes; at most one extension of a name in a list.","name":"name","type":"string"},{"axt.advanced":true,"axt.emoji":"📦","axt.help":"The values of this extension.","axt.help_translations":{"de":"Die Werte dieser Erweiterung."},"axt.label":"Extension data","axt.label_translations":{"de":"Erweiterungsdaten"},"doc":"The extension's record in single-object encoding: the marker C3 01, the fingerprint of its writer schema as 8 bytes in little-endian order, and the record's Avro binary encoding. Passed on unchanged by an app that does not know the type.","name":"data","type":"bytes"}],"name":"Extension","namespace":"axt","type":"record"},"type":"array"}}],"name":"Place","namespace":"axt.example.v1","type":"record"}''',
+    toAvro: (value) => <String, Object?>{
+      'name': value.name,
+      'address': switch (value.address) {
+        final v0? => PlaceAddress.avroType.toAvro(v0),
+        null => null,
+      },
+      'phones': [for (final x0 in value.phones) PlacePhone.avroType.toAvro(x0)],
+      'emails': [for (final x0 in value.emails) PlaceEmail.avroType.toAvro(x0)],
+      'website': value.website,
+      'position': switch (value.position) {
+        final v0? => PlacePosition.avroType.toAvro(v0),
+        null => null,
+      },
+      'geo': value.geo,
+      'notes': value.notes,
+      'relations': [
+        for (final x0 in value.relations) AxtRelation.avroType.toAvro(x0),
+      ],
+      'extensions': [
+        for (final x0 in value.extensions) AxtExtension.avroType.toAvro(x0),
+      ],
+    },
+    fromAvro: (value) {
+      final m = value as Map<String, Object?>;
+      return Place(
+        name: m['name'] as String,
+        address: switch (m['address']) {
+          final v0? => PlaceAddress.avroType.fromAvro(v0),
+          null => null,
+        },
+        phones: [
+          for (final x0 in m['phones'] as List<Object?>)
+            PlacePhone.avroType.fromAvro(x0),
+        ],
+        emails: [
+          for (final x0 in m['emails'] as List<Object?>)
+            PlaceEmail.avroType.fromAvro(x0),
+        ],
+        website: m['website'] as String,
+        position: switch (m['position']) {
+          final v0? => PlacePosition.avroType.fromAvro(v0),
+          null => null,
+        },
+        geo: m['geo'] as String,
+        notes: m['notes'] as String,
+        relations: [
+          for (final x0 in m['relations'] as List<Object?>)
+            AxtRelation.avroType.fromAvro(x0),
+        ],
+        extensions: [
+          for (final x0 in m['extensions'] as List<Object?>)
+            AxtExtension.avroType.fromAvro(x0),
+        ],
+      );
+    },
+  );
+
+  /// A copy with the given fields replaced. A null argument keeps the field,
+  /// so `copyWith` cannot set a nullable field to null.
+  Place copyWith({
+    String? name,
+    PlaceAddress? address,
+    List<PlacePhone>? phones,
+    List<PlaceEmail>? emails,
+    String? website,
+    PlacePosition? position,
+    String? geo,
+    String? notes,
+    List<AxtRelation>? relations,
+    List<AxtExtension>? extensions,
+  }) => Place(
+    name: name ?? this.name,
+    address: address ?? this.address,
+    phones: phones ?? this.phones,
+    emails: emails ?? this.emails,
+    website: website ?? this.website,
+    position: position ?? this.position,
+    geo: geo ?? this.geo,
+    notes: notes ?? this.notes,
+    relations: relations ?? this.relations,
+    extensions: extensions ?? this.extensions,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is Place &&
+      other.name == name &&
+      other.address == address &&
+      _deepEquals(other.phones, phones) &&
+      _deepEquals(other.emails, emails) &&
+      other.website == website &&
+      other.position == position &&
+      other.geo == geo &&
+      other.notes == notes &&
+      _deepEquals(other.relations, relations) &&
+      _deepEquals(other.extensions, extensions);
+
+  @override
+  int get hashCode => Object.hash(
+    name,
+    address,
+    _deepHash(phones),
+    _deepHash(emails),
+    website,
+    position,
+    geo,
+    notes,
+    _deepHash(relations),
+    _deepHash(extensions),
+  );
+
+  @override
+  String toString() =>
+      'Place(name: $name, address: $address, phones: $phones, emails: $emails, website: $website, position: $position, geo: $geo, notes: $notes, relations: $relations, extensions: $extensions)';
+}
+
+/// The place's postal address; null when it has none.
+final class PlaceAddress {
+  const PlaceAddress({
+    required this.street,
+    required this.postalCode,
+    required this.locality,
+    required this.region,
+    required this.country,
+  });
+
+  /// The street and house number, and further lines such as a flat or a c/o, separated by LF. Empty when not given.
+  final String street;
+
+  /// The postal code, such as 10115. Empty when not given.
+  final String postalCode;
+
+  /// The city, town or village. Empty when not given.
+  final String locality;
+
+  /// The state, province or county, where an address names one. Empty when not given.
+  final String region;
+
+  /// The country, as an upper-case code of ISO 3166-1 alpha-2, such as DE. Empty when not given.
+  final String country;
+
+  /// The schema of [PlaceAddress] and the conversion from and to the generic values of AvroCodec.
+  static final AvroType<PlaceAddress> avroType = AvroType<PlaceAddress>(
+    schemaJson: '''{
+  "doc": "The place's postal address; null when it has none.",
+  "fields": [
+    {
+      "default": "",
+      "doc": "The street and house number, and further lines such as a flat or a c/o, separated by LF. Empty when not given.",
+      "name": "street",
+      "type": "string"
+    },
+    {
+      "default": "",
+      "doc": "The postal code, such as 10115. Empty when not given.",
+      "name": "postal_code",
+      "type": "string"
+    },
+    {
+      "default": "",
+      "doc": "The city, town or village. Empty when not given.",
+      "name": "locality",
+      "type": "string"
+    },
+    {
+      "default": "",
+      "doc": "The state, province or county, where an address names one. Empty when not given.",
+      "name": "region",
+      "type": "string"
+    },
+    {
+      "default": "",
+      "doc": "The country, as an upper-case code of ISO 3166-1 alpha-2, such as DE. Empty when not given.",
+      "name": "country",
+      "type": "string"
+    }
+  ],
+  "name": "PlaceAddress",
+  "namespace": "axt.example.v1",
+  "type": "record"
+}''',
+    toAvro: (value) => <String, Object?>{
+      'street': value.street,
+      'postal_code': value.postalCode,
+      'locality': value.locality,
+      'region': value.region,
+      'country': value.country,
+    },
+    fromAvro: (value) {
+      final m = value as Map<String, Object?>;
+      return PlaceAddress(
+        street: m['street'] as String,
+        postalCode: m['postal_code'] as String,
+        locality: m['locality'] as String,
+        region: m['region'] as String,
+        country: m['country'] as String,
+      );
+    },
+  );
+
+  /// A copy with the given fields replaced. A null argument keeps the field,
+  /// so `copyWith` cannot set a nullable field to null.
+  PlaceAddress copyWith({
+    String? street,
+    String? postalCode,
+    String? locality,
+    String? region,
+    String? country,
+  }) => PlaceAddress(
+    street: street ?? this.street,
+    postalCode: postalCode ?? this.postalCode,
+    locality: locality ?? this.locality,
+    region: region ?? this.region,
+    country: country ?? this.country,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is PlaceAddress &&
+      other.street == street &&
+      other.postalCode == postalCode &&
+      other.locality == locality &&
+      other.region == region &&
+      other.country == country;
+
+  @override
+  int get hashCode =>
+      Object.hash(street, postalCode, locality, region, country);
+
+  @override
+  String toString() =>
+      'PlaceAddress(street: $street, postalCode: $postalCode, locality: $locality, region: $region, country: $country)';
+}
+
+/// A phone number of a place.
+final class PlacePhone {
+  const PlacePhone({required this.label, required this.number});
+
+  /// What it is for, as the user wrote it, such as home, work or mobile. Empty when not given.
+  final String label;
+
+  /// The phone number in the international format of ITU-T E.164: a + and 2 to 15 digits, without spaces, such as +49301234567. Empty when not given.
+  final String number;
+
+  /// The schema of [PlacePhone] and the conversion from and to the generic values of AvroCodec.
+  static final AvroType<PlacePhone> avroType = AvroType<PlacePhone>(
+    schemaJson: '''{
+  "doc": "A phone number of a place.",
+  "fields": [
+    {
+      "default": "",
+      "doc": "What it is for, as the user wrote it, such as home, work or mobile. Empty when not given.",
+      "name": "label",
+      "type": "string"
+    },
+    {
+      "default": "",
+      "doc": "The phone number in the international format of ITU-T E.164: a + and 2 to 15 digits, without spaces, such as +49301234567. Empty when not given.",
+      "name": "number",
+      "type": "string"
+    }
+  ],
+  "name": "PlacePhone",
+  "namespace": "axt.example.v1",
+  "type": "record"
+}''',
+    toAvro: (value) => <String, Object?>{
+      'label': value.label,
+      'number': value.number,
+    },
+    fromAvro: (value) {
+      final m = value as Map<String, Object?>;
+      return PlacePhone(
+        label: m['label'] as String,
+        number: m['number'] as String,
+      );
+    },
+  );
+
+  /// A copy with the given fields replaced. A null argument keeps the field,
+  /// so `copyWith` cannot set a nullable field to null.
+  PlacePhone copyWith({String? label, String? number}) =>
+      PlacePhone(label: label ?? this.label, number: number ?? this.number);
+
+  @override
+  bool operator ==(Object other) =>
+      other is PlacePhone && other.label == label && other.number == number;
+
+  @override
+  int get hashCode => Object.hash(label, number);
+
+  @override
+  String toString() => 'PlacePhone(label: $label, number: $number)';
+}
+
+/// An email address of a place.
+final class PlaceEmail {
+  const PlaceEmail({required this.label, required this.address});
+
+  /// What it is for, as the user wrote it, such as home or work. Empty when not given.
+  final String label;
+
+  /// The email address, such as anna@example.org. Empty when not given.
+  final String address;
+
+  /// The schema of [PlaceEmail] and the conversion from and to the generic values of AvroCodec.
+  static final AvroType<PlaceEmail> avroType = AvroType<PlaceEmail>(
+    schemaJson: '''{
+  "doc": "An email address of a place.",
+  "fields": [
+    {
+      "default": "",
+      "doc": "What it is for, as the user wrote it, such as home or work. Empty when not given.",
+      "name": "label",
+      "type": "string"
+    },
+    {
+      "default": "",
+      "doc": "The email address, such as anna@example.org. Empty when not given.",
+      "name": "address",
+      "type": "string"
+    }
+  ],
+  "name": "PlaceEmail",
+  "namespace": "axt.example.v1",
+  "type": "record"
+}''',
+    toAvro: (value) => <String, Object?>{
+      'label': value.label,
+      'address': value.address,
+    },
+    fromAvro: (value) {
+      final m = value as Map<String, Object?>;
+      return PlaceEmail(
+        label: m['label'] as String,
+        address: m['address'] as String,
+      );
+    },
+  );
+
+  /// A copy with the given fields replaced. A null argument keeps the field,
+  /// so `copyWith` cannot set a nullable field to null.
+  PlaceEmail copyWith({String? label, String? address}) =>
+      PlaceEmail(label: label ?? this.label, address: address ?? this.address);
+
+  @override
+  bool operator ==(Object other) =>
+      other is PlaceEmail && other.label == label && other.address == address;
+
+  @override
+  int get hashCode => Object.hash(label, address);
+
+  @override
+  String toString() => 'PlaceEmail(label: $label, address: $address)';
+}
+
+/// Where the place is on the earth, as latitude and longitude in degrees of WGS 84; null when not known. When geo holds a point of WGS 84, position holds its latitude and longitude.
+final class PlacePosition {
+  const PlacePosition({required this.latitude, required this.longitude});
+
+  /// The latitude in degrees of WGS 84, positive to the north, from -90 to 90.
+  final double latitude;
+
+  /// The longitude in degrees of WGS 84, positive to the east of Greenwich, from -180 to 180.
+  final double longitude;
+
+  /// The schema of [PlacePosition] and the conversion from and to the generic values of AvroCodec.
+  static final AvroType<PlacePosition> avroType = AvroType<PlacePosition>(
+    schemaJson: '''{
+  "doc": "Where the place is on the earth, as latitude and longitude in degrees of WGS 84; null when not known. When geo holds a point of WGS 84, position holds its latitude and longitude.",
+  "fields": [
+    {
+      "doc": "The latitude in degrees of WGS 84, positive to the north, from -90 to 90.",
+      "name": "latitude",
+      "type": "double"
+    },
+    {
+      "doc": "The longitude in degrees of WGS 84, positive to the east of Greenwich, from -180 to 180.",
+      "name": "longitude",
+      "type": "double"
+    }
+  ],
+  "name": "PlacePosition",
+  "namespace": "axt.example.v1",
+  "type": "record"
+}''',
+    toAvro: (value) => <String, Object?>{
+      'latitude': value.latitude,
+      'longitude': value.longitude,
+    },
+    fromAvro: (value) {
+      final m = value as Map<String, Object?>;
+      return PlacePosition(
+        latitude: m['latitude'] as double,
+        longitude: m['longitude'] as double,
+      );
+    },
+  );
+
+  /// A copy with the given fields replaced. A null argument keeps the field,
+  /// so `copyWith` cannot set a nullable field to null.
+  PlacePosition copyWith({double? latitude, double? longitude}) =>
+      PlacePosition(
+        latitude: latitude ?? this.latitude,
+        longitude: longitude ?? this.longitude,
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      other is PlacePosition &&
+      other.latitude == latitude &&
+      other.longitude == longitude;
+
+  @override
+  int get hashCode => Object.hash(latitude, longitude);
+
+  @override
+  String toString() =>
+      'PlacePosition(latitude: $latitude, longitude: $longitude)';
 }
 
 /// A task: something the user wants to do, possibly by a due date, possibly repeating.
