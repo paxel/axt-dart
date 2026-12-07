@@ -6,12 +6,21 @@ import 'package:axt_protocol/axt_protocol.dart';
 import 'package:axt_protocol/src/envelope.dart';
 import 'package:axt_protocol/src/local_connection.dart';
 import 'package:axt_protocol/src/ed25519.dart' show sign;
+import 'package:axt_protocol/src/element_parts.dart' show encodeElementPart;
 import 'package:axt_protocol/src/signing.dart';
 import 'package:test/test.dart';
 
 import 'connection_test.dart' show App, loopback;
 import 'key_fixtures.dart';
-import 'node_test.dart' show MemoryStore, manifest, memo;
+import 'node_test.dart'
+    show
+        MemoryStore,
+        manifest,
+        manifestOfNotes,
+        memo,
+        note,
+        recordTarget,
+        relation;
 
 void main() {
   late TestKey a, b, c;
@@ -259,32 +268,39 @@ void main() {
     shared.add((c.hex, id));
     var peer = await connectTo(app, proposals: handlers);
     final proposalId = newRecordId();
+    final otherId = newRecordId();
     final message = await proposal(id, proposalId, 'changed');
     peer.raw.send(message);
-    while (shown.isEmpty) {
+    peer.raw.send(await proposal(id, otherId, 'other'));
+    while (shown.length < 2) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     await peer.close();
 
-    expect(
-      await app.node.answerProposal(
-        c.hex,
-        proposalId,
-        accepted: false,
-        handlers: handlers,
-      ),
-      isNull,
-    );
-    answers[(c.hex, proposalId)] = (accepted: false, id: id, version: 1);
+    for (final pid in [proposalId, otherId]) {
+      expect(
+        await app.node.answerProposal(
+          c.hex,
+          pid,
+          accepted: false,
+          handlers: handlers,
+        ),
+        isNull,
+      );
+      answers[(c.hex, pid)] = (accepted: false, id: id, version: 1);
+    }
     peer = await connectTo(app, proposals: handlers);
-    var reply = await next(peer.events, Kind.proposalReply);
-    expect(
-      (decodeBody(Kind.proposalReply, reply.body)!
-          as Map<String, Object?>)['answer'],
-      'DECLINED',
-    );
+    final replied = <Object?>{};
+    for (var i = 0; i < 2; i++) {
+      final reply = await next(peer.events, Kind.proposalReply);
+      final body =
+          decodeBody(Kind.proposalReply, reply.body)! as Map<String, Object?>;
+      expect(body['answer'], 'DECLINED');
+      replied.add(body['proposal_id']);
+    }
+    expect(replied, {proposalId, otherId});
     peer.raw.send(message);
-    reply = await next(peer.events, Kind.proposalReply);
+    final reply = await next(peer.events, Kind.proposalReply);
     expect(
       (decodeBody(Kind.proposalReply, reply.body)!
           as Map<String, Object?>)['answer'],
@@ -300,11 +316,20 @@ void main() {
     shared.add((c.hex, id));
     final peer = await connectTo(app, proposals: handlers);
     final proposalId = newRecordId();
+    final answeredId = newRecordId();
     peer.raw.send(await proposal(id, proposalId, 'changed'));
-    while (shown.isEmpty) {
+    peer.raw.send(await proposal(id, answeredId, 'answered'));
+    while (shown.length < 2) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     await peer.close();
+    // An answer that reached the app's records on another device ends the
+    // proposal here.
+    answers[(c.hex, answeredId)] = (accepted: true, id: id, version: 1);
+    expect(
+      [for (final p in await app.node.proposals(handlers)) p.proposalId],
+      [proposalId],
+    );
     shared.clear();
     expect(await app.node.proposals(handlers), isEmpty);
     await expectLater(
@@ -400,5 +425,82 @@ void main() {
       'ACCEPTED',
     );
     await again.close();
+  });
+
+  test('a proposal of a list element is shown as a value the device cannot '
+      'show, and cannot be accepted there', () async {
+    final store = MemoryStore();
+    final app = App(
+      await AxtNode.open(
+        store: store,
+        signingSeed: a.seed,
+        manifest: {
+          ...manifestOfNotes('Notes'),
+          'sends': [
+            {
+              'type': note.name,
+              'min_version': 1,
+              'max_version': null,
+              'proposals': true,
+            },
+          ],
+        },
+        readers: [note],
+      ),
+      store,
+    );
+    final id = newRecordId();
+    final r1 = newRecordId();
+    await app.node.create(id, note, {
+      'text': 't',
+      'links': [relation(r1, recordTarget(newRecordId(), null))],
+    });
+    shared.add((c.hex, id));
+    final peer = await connectTo(app, proposals: handlers);
+    final proposalId = newRecordId();
+    final items =
+        (note.schema.fields.firstWhere((f) => f.name == 'links').schema
+                as ArraySchema)
+            .items;
+    // The proposer asks to take the relation out of the list.
+    peer.raw.send(
+      await signed(c, Kind.proposal, 'axt.Proposal', {
+        'to': a.public,
+        'proposal_id': proposalId,
+        'fields': [
+          {
+            'name': 'links/$r1',
+            'schema': crc64ToBytes(note.schema.crc64),
+            'value': encodeElementPart(items, null),
+          },
+        ],
+      }, id: id),
+    );
+    while (shown.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    await peer.close();
+    final field = shown.single.fields.single;
+    expect(field.name, 'links/$r1');
+    expect(field.shown, isFalse);
+    expect(field.value, isNull);
+    await expectLater(
+      app.node.answerProposal(
+        c.hex,
+        proposalId,
+        accepted: true,
+        handlers: handlers,
+      ),
+      throwsStateError,
+    );
+    expect(
+      await app.node.answerProposal(
+        c.hex,
+        proposalId,
+        accepted: false,
+        handlers: handlers,
+      ),
+      isNull,
+    );
   });
 }

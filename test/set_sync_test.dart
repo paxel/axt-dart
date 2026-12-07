@@ -1073,21 +1073,51 @@ void main() {
     // The order, the changed relation and the removed one, each a part of
     // its own.
     expect(fields.toSet(), {'links', 'links/$r1', 'links/$r2'});
+
+    // A second change is compared with the owner's layer as well: the
+    // relation taken out comes back.
+    await app.node.changeReceived(c.hex, id, {
+      'text': 't',
+      'links': [
+        {...relation(r1, target), 'note': 'mine'},
+        relation(r2, target),
+      ],
+    });
+    final again =
+        jsonDecode(utf8.decode(app.store.data['set']!)) as Map<String, Object?>;
+    final layerAgain = (again['layers']! as List).single as List;
+    expect(
+      {
+        for (final f
+            in ((layerAgain[1] as Map)['state'] as Map)['fields'] as List)
+          (f as List).first as String,
+      },
+      {'links', 'links/$r1', 'links/$r2'},
+    );
   });
 
   test('a delete kept for the owner is acknowledged APPLIED in the next '
       'connection once the owner gives the record up', () async {
     final first = await open(a, 'Notes');
     final other = await open(c, 'Other');
-    final id = newRecordId();
+    final ids = [newRecordId(), newRecordId()];
     const sent = {'text': 'from c', 'note': ''};
-    await sendLive(other, first, [OutgoingRecord(id, memo, sent)]);
-    // The user changes the record in the app, and the app reports it.
-    first.data[id] = {...sent, 'note': 'mine'};
-    await first.node.changeReceived(c.hex, id, {...sent, 'note': 'mine'});
-    final kept = await sendLive(other, first, [OutgoingRecord.deleted(id)]);
-    expect(kept.single.outcome, Outcome.kept);
-    await first.node.giveUpReceived(c.hex, id);
+    for (final id in ids) {
+      await sendLive(other, first, [OutgoingRecord(id, memo, sent)]);
+    }
+    // The user changes the records in the app, and the app reports it.
+    for (final id in ids) {
+      first.data[id] = {...sent, 'note': 'mine'};
+      await first.node.changeReceived(c.hex, id, {...sent, 'note': 'mine'});
+    }
+    final kept = [
+      for (final id in ids)
+        ...await sendLive(other, first, [OutgoingRecord.deleted(id)]),
+    ];
+    expect([for (final k in kept) k.outcome], [Outcome.kept, Outcome.kept]);
+    for (final id in ids) {
+      await first.node.giveUpReceived(c.hex, id);
+    }
 
     final listener = await other.node.listen(
       handlers: other.handlers,
@@ -1107,7 +1137,8 @@ void main() {
     await near.close();
     await listener.close();
     expect((later as RecordsAcknowledged).records, [
-      (id: id, version: kept.single.version, outcome: Outcome.applied),
+      for (final k in kept)
+        (id: k.id, version: k.version, outcome: Outcome.applied),
     ]);
   });
 
