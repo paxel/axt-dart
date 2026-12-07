@@ -171,6 +171,8 @@ void main() {
       events: events,
       close: () async {
         await raw.close();
+        // The app's side has ended too when it returns.
+        while (await connectionEvents.moveNext()) {}
         await listen.close();
       },
     );
