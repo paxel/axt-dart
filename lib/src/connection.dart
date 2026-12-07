@@ -751,6 +751,7 @@ final class AxtConnection {
             key: value.state,
         };
         final layers = device.ownerLayers;
+        final showable = _OwnerProposals._showable(device);
         final (outcome, out) = await device.receive(message, peer);
         final sent = [...out];
         if (kind == Kind.forward && outcome == 'APPLIED') {
@@ -768,6 +769,9 @@ final class AxtConnection {
         sent.addAll(await device.passVersions());
         await node._tellApp(device, before, _handlers.onRecord);
         await node._tellOwnerChanges(device, layers, _handlers.onRecord);
+        if (_proposals case final proposals?) {
+          await node._showMerged(device, showable, proposals);
+        }
         return sent;
       }),
     );

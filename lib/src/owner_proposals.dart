@@ -201,6 +201,40 @@ extension _OwnerProposals on AxtNode {
     }
   }
 
+  /// The kept proposals whose record is there on [device], by the SHA-256
+  /// of their bytes.
+  static Set<String> _showable(SetDevice device) => {
+    for (final message in device.keptProposals())
+      if (device.records[uuidKey(decodeMessage(message).record!.id)]
+          case final held? when !held.state.deleted)
+        _hex(crypto.sha256.convert(message).bytes),
+  };
+
+  /// Shows the app each kept proposal that a merge with a sibling made
+  /// showable: forwarded to it, or its record reached it, since [before]
+  /// (section 17.1), while its record is shared with the proposer. Nothing
+  /// goes to the proposer. Runs in the caller's transaction.
+  Future<void> _showMerged(
+    SetDevice device,
+    Set<String> before,
+    ProposalHandlers handlers,
+  ) async {
+    final receiver = await _receiver();
+    for (final message in device.keptProposals()) {
+      final hash = _hex(crypto.sha256.convert(message).bytes);
+      if (before.contains(hash) || !_showable(device).contains(hash)) {
+        continue;
+      }
+      final envelope = decodeMessage(message);
+      final sender = receiver.senderOf(_hex(envelope.sender))?.name;
+      if (sender == null ||
+          !await handlers.mayPropose(sender, envelope.record!.id)) {
+        continue;
+      }
+      await handlers.onProposal(_proposalFrom(device, message, sender));
+    }
+  }
+
   /// The kept `PROPOSAL` [message] of the app of [sender] as the app sees
   /// it (section 15.1).
   Proposal _proposalFrom(SetDevice device, Uint8List message, String sender) {

@@ -14,19 +14,20 @@ import 'key_fixtures.dart';
 import 'node_test.dart' show MemoryStore, manifest, memo;
 
 void main() {
-  late TestKey a, c;
+  late TestKey a, b, c;
   setUpAll(() async {
     a = await TestKey.named('owner proposals a');
+    b = await TestKey.named('owner proposals b');
     c = await TestKey.named('owner proposals c');
   });
 
   /// The owner's app, which takes proposals for memos.
-  Future<App> owner() async {
+  Future<App> owner([TestKey? key]) async {
     final store = MemoryStore();
     return App(
       await AxtNode.open(
         store: store,
-        signingSeed: a.seed,
+        signingSeed: (key ?? a).seed,
         manifest: {
           ...manifest('Notes'),
           'sends': [
@@ -82,22 +83,29 @@ void main() {
   }
 
   /// A `PROPOSAL` of the app of c that the record [id] gets [text].
-  Future<Uint8List> proposal(String id, String proposalId, String text) =>
-      signed(c, Kind.proposal, 'axt.Proposal', {
-        'to': a.public,
-        'proposal_id': proposalId,
-        'fields': [
-          {
-            'name': 'text',
-            'schema': crc64ToBytes(memo.schema.crc64),
-            'value': AvroCodec(
-              writer: memo.schema.fields
-                  .firstWhere((f) => f.name == 'text')
-                  .schema,
-            ).encode(text),
-          },
-        ],
-      }, id: id);
+  Future<Uint8List> proposal(
+    String id,
+    String proposalId,
+    String text, {
+    TestKey? device,
+  }) {
+    final to = device ?? a;
+    return signed(c, Kind.proposal, 'axt.Proposal', {
+      'to': to.public,
+      'proposal_id': proposalId,
+      'fields': [
+        {
+          'name': 'text',
+          'schema': crc64ToBytes(memo.schema.crc64),
+          'value': AvroCodec(
+            writer: memo.schema.fields
+                .firstWhere((f) => f.name == 'text')
+                .schema,
+          ).encode(text),
+        },
+      ],
+    }, id: id);
+  }
 
   /// The app's shares, answers and shown proposals, as its handlers see
   /// them.
@@ -308,5 +316,89 @@ void main() {
       ),
       throwsStateError,
     );
+  });
+
+  test('a proposal taken on one device is shown on the other, where the '
+      'user answers it', () async {
+    final first = await owner();
+    final second = await owner(b);
+    // The second device joins the set of the first.
+    final listener = await first.node.listen(
+      handlers: first.handlers,
+      address: loopback,
+      join: true,
+    );
+    final accepted = listener.connections.first;
+    final joining = await second.node.connectToCode(
+      listener.code,
+      handlers: second.handlers,
+      join: true,
+    );
+    final member = await accepted;
+    final memberEvents = StreamIterator(member.events);
+    while (await memberEvents.moveNext()) {
+      if (memberEvents.current is JoinRequested) break;
+    }
+    await member.acceptJoin();
+    await joining.events.firstWhere((e) => e is Joined);
+    await joining.close();
+    while (await memberEvents.moveNext()) {}
+    await listener.close();
+
+    final id = newRecordId();
+    await first.node.create(id, memo, const {'text': 'hello', 'note': ''});
+    shared.add((c.hex, id));
+    final peer = await connectTo(first, proposals: handlers);
+    final proposalId = newRecordId();
+    peer.raw.send(await proposal(id, proposalId, 'changed'));
+    while (shown.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    await peer.close();
+    shown.clear();
+
+    // The devices of the set merge: the second shows the proposal.
+    final siblingListener = await second.node.listen(
+      handlers: second.handlers,
+      proposals: handlers,
+      address: loopback,
+    );
+    final siblingAccepted = siblingListener.connections.first;
+    final near = await first.node.connect(
+      addresses: [loopback],
+      port: siblingListener.port,
+      handlers: first.handlers,
+      proposals: handlers,
+      expectedKey: second.node.publicKey,
+    );
+    await siblingAccepted;
+    final end = DateTime.now().add(const Duration(seconds: 10));
+    while (shown.isEmpty && DateTime.now().isBefore(end)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    await near.close();
+    await siblingListener.close();
+    expect(shown.single.proposalId, proposalId);
+    expect(shown.single.fields.single.value, 'changed');
+
+    expect(
+      await second.node.answerProposal(
+        c.hex,
+        proposalId,
+        accepted: true,
+        handlers: handlers,
+      ),
+      {'text': 'changed', 'note': ''},
+    );
+    // The reply goes from the second device, when the proposer connects.
+    final again = await connectTo(second, proposals: handlers);
+    final reply = await next(again.events, Kind.proposalReply);
+    expect(reply.sender, b.public);
+    expect(
+      (decodeBody(Kind.proposalReply, reply.body)!
+          as Map<String, Object?>)['answer'],
+      'ACCEPTED',
+    );
+    await again.close();
   });
 }
