@@ -13,7 +13,14 @@ import 'package:test/test.dart';
 import 'connection_test.dart' show App, loopback;
 import 'key_fixtures.dart';
 import 'node_test.dart'
-    show MemoryStore, manifest, memo, note, recordTarget, relation;
+    show
+        MemoryStore,
+        manifest,
+        manifestOfNotes,
+        memo,
+        note,
+        recordTarget,
+        relation;
 
 const Duration _wait = Duration(seconds: 20);
 
@@ -676,8 +683,10 @@ void main() {
   Future<List<({String id, int version, Outcome outcome})>> sendLive(
     App other,
     App app,
-    List<OutgoingRecord> records,
-  ) async {
+    List<OutgoingRecord> records, {
+    TypeDescription? type,
+  }) async {
+    type ??= memo;
     final listener = await app.node.listen(
       handlers: app.handlers,
       address: loopback,
@@ -705,9 +714,9 @@ void main() {
 
     await next<ManifestReceived>(nearEvents);
     await next<PeerConnected>(farEvents);
-    final offerId = await near.offer([(type: memo, count: records.length)]);
+    final offerId = await near.offer([(type: type, count: records.length)]);
     await next<OfferWaiting>(farEvents);
-    await far.answerOffer(offerId, {'org.example.Memo'});
+    await far.answerOffer(offerId, {type.name});
     await next<OfferAnswered>(nearEvents);
     await near.send(records);
     final acks = await next<RecordsAcknowledged>(nearEvents);
@@ -1019,5 +1028,154 @@ void main() {
     });
     await near.close();
     await ended;
+  });
+
+  test('an owner\'s change to a list merged per element goes as the parts '
+      'that differ', () async {
+    Future<App> notes(TestKey key) async {
+      final store = MemoryStore();
+      return App(
+        await AxtNode.open(
+          store: store,
+          signingSeed: key.seed,
+          manifest: manifestOfNotes('Notes'),
+          readers: [note],
+        ),
+        store,
+      );
+    }
+
+    final app = await notes(a);
+    final other = await notes(c);
+    final id = newRecordId();
+    final target = recordTarget(newRecordId(), null);
+    final r1 = newRecordId();
+    final r2 = newRecordId();
+    await sendLive(other, app, [
+      OutgoingRecord(id, note, {
+        'text': 't',
+        'links': [relation(r1, target), relation(r2, target)],
+      }, withLinks: true),
+    ], type: note);
+    await app.node.changeReceived(c.hex, id, {
+      'text': 't',
+      'links': [
+        {...relation(r1, target), 'note': 'mine'},
+      ],
+    });
+    final snapshot =
+        jsonDecode(utf8.decode(app.store.data['set']!)) as Map<String, Object?>;
+    final layer = (snapshot['layers']! as List).single as List;
+    final fields = [
+      for (final f in ((layer[1] as Map)['state'] as Map)['fields'] as List)
+        (f as List).first as String,
+    ];
+    // The order, the changed relation and the removed one, each a part of
+    // its own.
+    expect(fields.toSet(), {'links', 'links/$r1', 'links/$r2'});
+
+    // A second change is compared with the owner's layer as well: the
+    // relation taken out comes back.
+    await app.node.changeReceived(c.hex, id, {
+      'text': 't',
+      'links': [
+        {...relation(r1, target), 'note': 'mine'},
+        relation(r2, target),
+      ],
+    });
+    final again =
+        jsonDecode(utf8.decode(app.store.data['set']!)) as Map<String, Object?>;
+    final layerAgain = (again['layers']! as List).single as List;
+    expect(
+      {
+        for (final f
+            in ((layerAgain[1] as Map)['state'] as Map)['fields'] as List)
+          (f as List).first as String,
+      },
+      {'links', 'links/$r1', 'links/$r2'},
+    );
+  });
+
+  test('a delete kept for the owner is acknowledged APPLIED in the next '
+      'connection once the owner gives the record up', () async {
+    final first = await open(a, 'Notes');
+    final other = await open(c, 'Other');
+    final ids = [newRecordId(), newRecordId()];
+    const sent = {'text': 'from c', 'note': ''};
+    for (final id in ids) {
+      await sendLive(other, first, [OutgoingRecord(id, memo, sent)]);
+    }
+    // The user changes the records in the app, and the app reports it.
+    for (final id in ids) {
+      first.data[id] = {...sent, 'note': 'mine'};
+      await first.node.changeReceived(c.hex, id, {...sent, 'note': 'mine'});
+    }
+    final kept = [
+      for (final id in ids)
+        ...await sendLive(other, first, [OutgoingRecord.deleted(id)]),
+    ];
+    expect([for (final k in kept) k.outcome], [Outcome.kept, Outcome.kept]);
+    for (final id in ids) {
+      await first.node.giveUpReceived(c.hex, id);
+    }
+
+    final listener = await other.node.listen(
+      handlers: other.handlers,
+      address: loopback,
+    );
+    final accepted = listener.connections.first;
+    final near = await first.node.connect(
+      addresses: [loopback],
+      port: listener.port,
+      handlers: first.handlers,
+      expectedKey: other.node.publicKey,
+    );
+    final far = await accepted;
+    final later = await far.events
+        .firstWhere((e) => e is RecordsAcknowledged)
+        .timeout(_wait);
+    await near.close();
+    await listener.close();
+    expect((later as RecordsAcknowledged).records, [
+      for (final k in kept)
+        (id: k.id, version: k.version, outcome: Outcome.applied),
+    ]);
+  });
+
+  test('the owner\'s discard, take back, keep and give up reach the other '
+      'device of the set', () async {
+    final first = await open(a, 'Notes');
+    final second = await open(b, 'Notes');
+    final other = await open(c, 'Other');
+    await join(first, second);
+    final id = newRecordId();
+    const sent = {'text': 'from c', 'note': ''};
+    await sendLive(other, first, [OutgoingRecord(id, memo, sent)]);
+    // The second device shows [expected] after a connection with the first.
+    Future<void> synced(Map<String, Object?>? expected) async {
+      final (near, _, _, ended) = await connect(first, second);
+      await until(() => equals(expected).matches(second.data[id], {}));
+      await near.close();
+      await ended;
+    }
+
+    await first.node.changeReceived(c.hex, id, {...sent, 'note': 'mine'});
+    await synced({...sent, 'note': 'mine'});
+    await first.node.discardReceived(c.hex, id, ['note', 'text']);
+    await synced(sent);
+
+    await first.node.deleteReceived(c.hex, id);
+    await synced(null);
+    await first.node.undeleteReceived(c.hex, id);
+    await synced(sent);
+
+    // The sender deletes the record the owner changed: the owner keeps it,
+    // then gives it up.
+    await first.node.changeReceived(c.hex, id, {...sent, 'note': 'mine'});
+    await sendLive(other, first, [OutgoingRecord.deleted(id)]);
+    await first.node.keepReceived(c.hex, id);
+    await synced({...sent, 'note': 'mine'});
+    await first.node.giveUpReceived(c.hex, id);
+    await synced(null);
   });
 }

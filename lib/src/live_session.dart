@@ -870,6 +870,10 @@ final class LiveApp {
         .text;
   }
 
+  /// Adds [entries] to the acknowledgements it owes, for the next
+  /// [flushAcks].
+  void owe(List<AckEntry> entries) => _owedAcks.addAll(entries);
+
   /// Sends the acknowledgements it owes: the entries, and the `ACK`.
   Future<(List<AckEntry>, List<Uint8List>)> flushAcks() async {
     final entries = List.of(_owedAcks);

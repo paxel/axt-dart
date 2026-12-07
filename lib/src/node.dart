@@ -24,6 +24,13 @@ import 'links.dart' show withoutLinks;
 import 'live_session.dart';
 import 'local_connection.dart';
 import 'manifest.dart';
+import 'proposals.dart'
+    show
+        OpenProposal,
+        OwnRecord,
+        ProposalAnswer,
+        ProposalOwner,
+        ProposalReceiver;
 import 'qr.dart';
 import 'record_decoder.dart' show decodeRecord, parseTypeSchema;
 import 'records.dart';
@@ -36,6 +43,7 @@ import 'type_description.dart';
 
 part 'connection.dart';
 part 'own_set.dart';
+part 'owner_proposals.dart';
 part 'set_sync.dart';
 
 /// The key-value storage of bytes that the app implements for the library.
@@ -579,16 +587,30 @@ final class AxtNode {
     String sender,
     String id,
     Map<String, Object?> value,
-  ) => _ownerStep(sender, id, 'set', (layer) {
+  ) => _ownerStep(sender, id, 'set', (layer, owner) {
     final writer = parseTypeSchema(layer.schema!);
-    return {
-      for (final MapEntry(key: name, value: bytes) in layer.values.entries)
-        if (value.containsKey(name))
-          if (AvroCodec(writer: sync.fieldNamed(writer, name)!.schema)
-                  .encode(value[name])
-              case final given when !sync.sameBytes(given, bytes))
-            name: given,
-    };
+    final changed = <String, Uint8List>{};
+    for (final MapEntry(key: name, value: bytes) in layer.values.entries) {
+      if (!value.containsKey(name)) continue;
+      final given = AvroCodec(writer: sync.fieldNamed(writer, name)!.schema)
+          .encode(value[name]);
+      if (sync.elementMember(writer, name) == null) {
+        if (!sync.sameBytes(given, bytes)) changed[name] = given;
+        continue;
+      }
+      // A list merged per element goes as the parts that differ from the
+      // sender's (sync.md, section 25.6).
+      final theirs = sync.splitValue(writer, name, bytes);
+      final parts = sync.listChange(writer, name, given, {
+        for (final MapEntry(key: part, value: v) in theirs.entries)
+          part: sync.FieldState(v, Uint8List(8), 0, Uint8List(32)),
+        ...?owner?.fields,
+      });
+      for (final MapEntry(key: part, value: v) in parts.entries) {
+        if (!sync.sameBytes(theirs[part], v)) changed[part] = v;
+      }
+    }
+    return changed;
   });
 
   /// Reports that the app's user deleted the received record [id] of
@@ -597,10 +619,121 @@ final class AxtNode {
   ///
   /// Throws as [changeReceived].
   Future<void> deleteReceived(String sender, String id) =>
-      _ownerStep(sender, id, 'delete', (_) => const {});
+      _ownerStep(sender, id, 'delete', (_, _) => const {});
+
+  /// Reports that the app's user went back to what [sender] sent for the
+  /// [fields] of the received record [id], which the user had changed
+  /// (`spec/sync.md`, section 21.2); a field the user did not change is
+  /// passed over.
+  ///
+  /// Throws as [changeReceived].
+  Future<void> discardReceived(String sender, String id, List<String> fields) =>
+      _ownerStep(
+        sender,
+        id,
+        'discard',
+        (_, owner) => {
+          for (final name in fields)
+            if (owner?.fields[name]?.value != null) name: Uint8List(0),
+        },
+      );
+
+  /// Reports that the app's user took back their deletion of the received
+  /// record [id] of [sender] (`spec/sync.md`, section 21.2).
+  ///
+  /// Throws as [changeReceived].
+  Future<void> undeleteReceived(String sender, String id) =>
+      _ownerStep(sender, id, 'take_back', (_, _) => const {});
+
+  /// Reports that the app's user keeps the received record [id] of
+  /// [sender] although its sender deleted or withdrew it (`spec/sync.md`,
+  /// section 21.2); nothing happens where the record is not deleted by its
+  /// sender or holds no change of the user.
+  ///
+  /// Throws as [changeReceived].
+  Future<void> keepReceived(String sender, String id) =>
+      _ownerStep(sender, id, 'keep', (_, _) => const {});
+
+  /// Reports that the app's user gives up keeping the received record [id]
+  /// of [sender], and takes its sender's deletion after all (`spec/sync.md`,
+  /// section 21.2); nothing happens without a keep.
+  ///
+  /// Throws as [changeReceived].
+  Future<void> giveUpReceived(String sender, String id) =>
+      _ownerStep(sender, id, 'give_up', (_, _) => const {});
+
+  /// The open proposals of other apps for the app's records, to show its
+  /// user (`spec/shares.md`, section 15.1). [handlers] tell which records
+  /// the app still shares and which proposals it answered: a proposal for a
+  /// record no longer shared with its proposer, or deleted, is dropped
+  /// without a reply (section 15.4).
+  Future<List<Proposal>> proposals(ProposalHandlers handlers) => _transaction(
+    () async => [for (final (_, p) in await _openProposals(handlers)) p],
+  );
+
+  /// The user answers the open proposal [proposalId] of [sender]
+  /// (`spec/shares.md`, sections 15.1 and 15.2): [accepted] when the user
+  /// takes it whole. The reply goes to the proposing device now, or in the
+  /// next live connection with it. The app keeps the answer in its records,
+  /// as [ProposalHandlers.answerOf] gives it back.
+  ///
+  /// Gives the record's new value when [accepted], to keep as the app's
+  /// record; null otherwise.
+  ///
+  /// Throws [StateError] when the proposal is not open, and, when
+  /// [accepted], when a proposed value cannot be shown on this device or no
+  /// stamp can be taken.
+  Future<Map<String, Object?>?> answerProposal(
+    String sender,
+    String proposalId, {
+    required bool accepted,
+    required ProposalHandlers handlers,
+  }) async {
+    final (sent, value) = await _transaction(() async {
+      final open = await _openProposals(handlers);
+      final match = open
+          .where((e) => e.$2.sender == sender && e.$2.proposalId == proposalId)
+          .firstOrNull;
+      if (match == null) {
+        throw StateError('no open proposal $proposalId of $sender');
+      }
+      final (signer, proposal) = match;
+      if (accepted && proposal.fields.any((f) => !f.shown)) {
+        throw StateError('a proposed value cannot be shown on this device');
+      }
+      var made = false;
+      Map<String, Object?>? value;
+      final sent = await _setStep((device, _) async {
+        final (ok, out) = await device.answerProposal(
+          signer,
+          proposalId,
+          accepted ? 'ACCEPTED' : 'DECLINED',
+        );
+        made = ok;
+        if (ok && accepted) {
+          final held = device.records[uuidKey(proposal.id)]!;
+          value = _valueOf(device, held, held.state);
+        }
+        return out;
+      });
+      if (!made) throw StateError('no stamp can be taken');
+      final toSiblings = <_ToSibling>[];
+      for (final m in sent) {
+        if (decodeMessage(m.message).kind == Kind.proposalReply) {
+          await _sendReply(m.to, m.message);
+        } else {
+          toSiblings.add(m);
+        }
+      }
+      return (toSiblings, value);
+    });
+    _toSiblings(sent);
+    return value;
+  }
 
   Future<AxtListener> listen({
     required RecordHandlers handlers,
+    ProposalHandlers? proposals,
     InternetAddress? address,
     int port = 0,
     AxtDiscovery? discovery,
@@ -635,7 +768,13 @@ final class AxtNode {
       local,
       advertising,
       local.connections.map(
-        (c) => AxtConnection._(this, c, handlers, joinCode: joinCode),
+        (c) => AxtConnection._(
+          this,
+          c,
+          handlers,
+          proposals: proposals,
+          joinCode: joinCode,
+        ),
       ),
       QrPayload(
         signingKey: publicKey,
@@ -672,6 +811,7 @@ final class AxtNode {
     required List<InternetAddress> addresses,
     required int port,
     required RecordHandlers handlers,
+    ProposalHandlers? proposals,
     Uint8List? expectedKey,
   }) async {
     await _checkNotRemoved();
@@ -684,6 +824,7 @@ final class AxtNode {
         expectedKey: expectedKey,
       ),
       handlers,
+      proposals: proposals,
     );
   }
 
@@ -704,6 +845,7 @@ final class AxtNode {
   Future<AxtConnection> connectToCode(
     QrPayload code, {
     required RecordHandlers handlers,
+    ProposalHandlers? proposals,
     bool join = false,
   }) async {
     final local = code.local;
@@ -733,6 +875,7 @@ final class AxtNode {
         expectedKey: code.signingKey,
       ),
       handlers,
+      proposals: proposals,
       joinTo: join ? code.signingKey : null,
     );
   }

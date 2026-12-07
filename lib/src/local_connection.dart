@@ -288,7 +288,9 @@ final class LocalListener {
     ConnectionTimes? times,
   }) async {
     final certificate = ServerCertificate.generate();
-    final context = SecurityContext(withTrustedRoots: false)
+    // A new context for each connection: a session ticket of one cannot be
+    // opened by the next, so no session is resumed (section 4.3).
+    SecurityContext context() => SecurityContext(withTrustedRoots: false)
       ..minimumTlsProtocolVersion = TlsProtocolVersion.tls1_3
       ..useCertificateChainBytes(certificate.certificatePem)
       ..usePrivateKeyBytes(certificate.privateKeyPem)
@@ -305,7 +307,7 @@ final class LocalListener {
         try {
           socket = await RawSecureSocket.secureServer(
             tcp,
-            context,
+            context(),
           ).timeout(chosen.open);
         } on Object {
           // Closing the TCP connection also ends a stalled handshake.

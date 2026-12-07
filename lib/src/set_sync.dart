@@ -108,6 +108,7 @@ extension _SetSync on AxtNode {
       await _store.write('setday', _encode(today));
     }
     sent.addAll(await step(device, added));
+    await _oweLaterAcks(device.takeAppAcks());
     final out = [
       for (final m in sent) (to: _addresseeOf(m), message: m),
       for (final (to, m) in device.takePassed()) (to: to, message: m),
@@ -232,7 +233,8 @@ extension _SetSync on AxtNode {
     String sender,
     String id,
     String action,
-    Map<String, Uint8List> Function(SenderLayer layer) values,
+    Map<String, Uint8List> Function(SenderLayer layer, sync.SyncState? owner)
+    values,
   ) async {
     await _checkNotRemoved();
     final sent = await _transaction(
@@ -241,12 +243,65 @@ extension _SetSync on AxtNode {
         if (layer == null) {
           throw ArgumentError.value(id, 'id', 'no record of $sender');
         }
-        final given = values(layer);
-        if (action == 'set' && given.isEmpty) return const [];
+        final given = values(layer, device.ownerLayers[(sender, id)]);
+        if ((action == 'set' || action == 'discard') && given.isEmpty) {
+          return const [];
+        }
         return (await device.layerChange(sender, id, action, given)).$2;
       }),
     );
     _toSiblings(sent);
+  }
+
+  /// Keeps the later acknowledgements the set device owes other apps
+  /// (`spec/sync.md`, section 22.3) for the next live connection with each.
+  /// Only the device that answered a message `KEPT` owes them. Runs in the
+  /// caller's transaction.
+  Future<void> _oweLaterAcks(
+    Map<String, List<Map<String, Object?>>> acks,
+  ) async {
+    if (acks.isEmpty) return;
+    final receiver = await _receiver();
+    for (final MapEntry(key: signer, value: entries) in acks.entries) {
+      final sender = receiver.currentSenderOf(signer)?.name;
+      if (sender == null) continue;
+      final key = 'laterack/$sender';
+      final stored = await _store.read(key);
+      await _store.write(
+        key,
+        _encode([
+          ...?(stored == null ? null : _decode(stored)! as List<Object?>),
+          for (final e in entries)
+            {'id': e['id'], 'version': e['version'], 'outcome': e['outcome']},
+        ]),
+      );
+    }
+  }
+
+  /// The later acknowledgements owed to the app [sender], taken from the
+  /// store: those for a record of which a later message came in between
+  /// are dropped. Runs in the caller's transaction.
+  Future<List<AckEntry>> _laterAcksFor(String sender) async {
+    final key = 'laterack/$sender';
+    final stored = await _store.read(key);
+    if (stored == null) return const [];
+    await _store.delete(key);
+    return [
+      for (final e
+          in (_decode(stored)! as List<Object?>).cast<Map<String, Object?>>())
+        if ((await _heldRecord(
+              sender,
+              recordKey(e['id']! as String),
+            ))?.version ==
+            e['version'])
+          (
+            id: e['id']! as String,
+            version: e['version']! as int,
+            outcome: Outcome.values.firstWhere((o) => o.code == e['outcome']),
+            receiverVersion: e['version']! as int,
+            keptFields: const [],
+          ),
+    ];
   }
 
   /// The key in the `to` of the body of [message], as hexadecimal text.

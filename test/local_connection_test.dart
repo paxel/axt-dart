@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -277,5 +278,133 @@ void main() {
     );
     await closed.future.timeout(const Duration(seconds: 10));
     await socket.close();
+  });
+
+  group('no TLS session is resumed (transports.md, section 4.3)', () {
+    late Directory dir;
+    setUp(() async => dir = await Directory.systemTemp.createTemp('resume'));
+    tearDown(() => dir.delete(recursive: true));
+
+    /// Starts python3 with [script] and [args]; null where it is missing.
+    Future<Process?> python(String script, List<String> args) async {
+      final file = File('${dir.path}/peer.py')..writeAsStringSync(script);
+      try {
+        return await Process.start('python3', [file.path, ...args]);
+      } on ProcessException {
+        return null;
+      }
+    }
+
+    const common = '''
+import socket, ssl, sys
+def context(side):
+    ctx = ssl.SSLContext(side)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.set_alpn_protocols(['axt/1'])
+    return ctx
+def drain(s):
+    s.settimeout(1)
+    try:
+        s.recv(1)
+    except Exception:
+        pass
+''';
+
+    test(
+      'as the server, the node resumes no session a client offers',
+      () async {
+        final listener = await listen();
+        final ends = <LocalConnection>[];
+        listener.connections.listen(ends.add);
+        final peer = await python(
+          '''
+$common
+ctx = context(ssl.PROTOCOL_TLS_CLIENT)
+ctx.check_hostname = False
+ctx.verify_mode = ssl.CERT_NONE
+def once(session):
+    raw = socket.create_connection(('127.0.0.1', int(sys.argv[1])))
+    s = ctx.wrap_socket(raw, session=session)
+    drain(s)
+    out = (s.session, s.session_reused)
+    s.close()
+    return out
+first, _ = once(None)
+_, reused = once(first)
+print('reused' if reused else 'fresh')
+''',
+          ['${listener.port}'],
+        );
+        if (peer == null) {
+          markTestSkipped('no python3 here');
+          await listener.close();
+          return;
+        }
+        final out = await peer.stdout.transform(utf8.decoder).join();
+        expect(await peer.exitCode, 0);
+        expect(out.trim(), 'fresh');
+        for (final end in ends) {
+          await end.close();
+        }
+        await listener.close();
+      },
+    );
+
+    test('as the client, the node offers no session to resume', () async {
+      final key = '${dir.path}/key.pem';
+      final cert = '${dir.path}/cert.pem';
+      final ProcessResult made;
+      try {
+        made = await Process.run('openssl', [
+          'req', '-x509', '-newkey', 'ec', //
+          '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
+          '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=axt',
+        ]);
+      } on ProcessException {
+        markTestSkipped('no openssl here');
+        return;
+      }
+      expect(made.exitCode, 0);
+      final peer = await python(
+        '''
+$common
+ctx = context(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(sys.argv[1], sys.argv[2])
+server = socket.socket()
+server.bind(('127.0.0.1', 0))
+server.listen()
+print(server.getsockname()[1], flush=True)
+for _ in range(2):
+    raw, _ = server.accept()
+    s = ctx.wrap_socket(raw, server_side=True)
+    drain(s)
+    print('reused' if s.session_reused else 'fresh', flush=True)
+    s.close()
+''',
+        [cert, key],
+      );
+      if (peer == null) {
+        markTestSkipped('no python3 here');
+        return;
+      }
+      final lines = StreamIterator(
+        peer.stdout.transform(utf8.decoder).transform(const LineSplitter()),
+      );
+      expect(await lines.moveNext(), isTrue);
+      final port = int.parse(lines.current);
+      final seen = <String>[];
+      for (var i = 0; i < 2; i++) {
+        final near = await LocalConnection.connect(
+          addresses: [loopback],
+          port: port,
+          seed: client.seed,
+        );
+        expect(await lines.moveNext(), isTrue);
+        seen.add(lines.current);
+        await near.close();
+      }
+      expect(seen, ['fresh', 'fresh']);
+      expect(await peer.exitCode, 0);
+    });
   });
 }
