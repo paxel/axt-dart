@@ -3840,6 +3840,24 @@ final class SetDevice {
     }
   }
 
+  /// The texts of every schema the device holds (section 7.3).
+  List<String> get schemaTexts => {
+    ..._schemas.values,
+    for (final s in siblings) ..._offered[s]!.values,
+  }.toList();
+
+  /// Every kept proposal, as the bytes the device got.
+  List<Uint8List> keptProposals() => [
+    for (final sender in _senders.values)
+      for (final pid in sender._proposals.keys.toList()..sort())
+        sender._proposals[pid]!.message,
+  ];
+
+  /// Drops the kept proposal [proposalId] of the sender [signer] without an
+  /// answer (shares.md, section 15.4).
+  void dropProposal(String signer, String proposalId) =>
+      _senderOf(signer)?._proposals.remove(uuidKey(proposalId) ?? '');
+
   /// The kept proposals of the sender [signer], in the order of their ids,
   /// and the answers the app's records hold to its proposals.
   ({

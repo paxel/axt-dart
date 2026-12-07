@@ -157,6 +157,7 @@ final class AxtConnection {
     this._node,
     this._local,
     this._handlers, {
+    this._proposals,
     _JoinCode? joinCode,
     Uint8List? joinTo,
   }) : _joinCode = joinCode,
@@ -172,6 +173,7 @@ final class AxtConnection {
   final AxtNode _node;
   final LocalConnection _local;
   final RecordHandlers _handlers;
+  final ProposalHandlers? _proposals;
   final StreamController<ConnectionEvent> _events = StreamController();
   Future<void> _queue = Future.value();
   LiveApp? _live;
@@ -628,6 +630,7 @@ final class AxtConnection {
     final live = _live!;
     final node = _node;
     final hadManifest = live.hasPeerManifest;
+    final answers = <Uint8List>[];
     final (received, forwards) = await node._transaction(() async {
       final receiver = await node._receiver();
       live.receiver = receiver;
@@ -638,6 +641,9 @@ final class AxtConnection {
       // (sync.md, section 22.3).
       if (!hadManifest && live.hasPeerManifest) {
         live.owe(await node._laterAcksFor(_records.sender));
+        // So do the replies to proposals kept for this device (shares.md,
+        // section 17.1).
+        answers.addAll(await node._repliesFor(_hex(_peer!)));
       }
       final forwards = [
         for (final (:id, :receiverVersion) in received.stale)
@@ -647,6 +653,18 @@ final class AxtConnection {
       // (sync.md, sections 17.2 and 20.3).
       final envelope = decodeMessage(message);
       final kind = envelope.kind;
+      if (kind == Kind.proposal &&
+          live.hasPeerManifest &&
+          received.replies.isEmpty &&
+          receiver.stateOf(_hex(envelope.sender)) == KeyState.current) {
+        final proposal = await node._proposalOfOther(
+          message,
+          _records.sender,
+          _proposals,
+        );
+        answers.addAll(proposal.replies);
+        return (received, [...forwards, ...proposal.forwards]);
+      }
       final taken =
           receiver.stateOf(_hex(envelope.sender)) == KeyState.current &&
           switch (kind) {
@@ -685,6 +703,7 @@ final class AxtConnection {
     for (final ack in acks) {
       _local.send(ack);
     }
+    answers.forEach(_local.send);
     if (received.close) await _close('the other app is a removed key');
   }
 
