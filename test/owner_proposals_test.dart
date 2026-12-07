@@ -31,11 +31,12 @@ void main() {
   });
 
   /// The owner's app, which takes proposals for memos.
-  Future<App> owner([TestKey? key]) async {
+  Future<App> owner([TestKey? key, DateTime Function()? clock]) async {
     final store = MemoryStore();
     return App(
       await AxtNode.open(
         store: store,
+        clock: clock,
         signingSeed: (key ?? a).seed,
         manifest: {
           ...manifest('Notes'),
@@ -427,6 +428,106 @@ void main() {
       'ACCEPTED',
     );
     await again.close();
+  });
+
+  test('a forwarded proposal waits unshown for its share, until the holding '
+      'time has passed', () async {
+    var later = Duration.zero;
+    final first = await owner();
+    final second = await owner(b, () => DateTime.now().add(later));
+    // The second device joins the set of the first.
+    final listener = await first.node.listen(
+      handlers: first.handlers,
+      address: loopback,
+      join: true,
+    );
+    final accepted = listener.connections.first;
+    final joining = await second.node.connectToCode(
+      listener.code,
+      handlers: second.handlers,
+      join: true,
+    );
+    final member = await accepted;
+    final memberEvents = StreamIterator(member.events);
+    while (await memberEvents.moveNext()) {
+      if (memberEvents.current is JoinRequested) break;
+    }
+    await member.acceptJoin();
+    await joining.events.firstWhere((e) => e is Joined);
+    await joining.close();
+    while (await memberEvents.moveNext()) {}
+    await listener.close();
+
+    final soon = newRecordId();
+    final never = newRecordId();
+    for (final id in [soon, never]) {
+      await first.node.create(id, memo, const {'text': 'hello', 'note': ''});
+      shared.add((c.hex, id));
+    }
+    final peer = await connectTo(first, proposals: handlers);
+    final soonId = newRecordId();
+    final neverId = newRecordId();
+    peer.raw.send(await proposal(soon, soonId, 'soon'));
+    peer.raw.send(await proposal(never, neverId, 'never'));
+    while (shown.length < 2) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    await peer.close();
+    shown.clear();
+
+    // The second device has the records and the proposals, but not yet the
+    // app's shares of them.
+    final sharedThere = <(String, String)>{};
+    final asked = <String>{};
+    final ProposalHandlers lagging = (
+      mayPropose: (sender, id) async {
+        asked.add(id);
+        return sharedThere.contains((sender, id));
+      },
+      answerOf: handlers.answerOf,
+      onProposal: handlers.onProposal,
+    );
+    final siblingListener = await second.node.listen(
+      handlers: second.handlers,
+      proposals: lagging,
+      address: loopback,
+    );
+    final siblingAccepted = siblingListener.connections.first;
+    final near = await first.node.connect(
+      addresses: [loopback],
+      port: siblingListener.port,
+      handlers: first.handlers,
+      proposals: handlers,
+      expectedKey: second.node.publicKey,
+    );
+    await siblingAccepted;
+    final end = DateTime.now().add(const Duration(seconds: 10));
+    while (asked.length < 2 && DateTime.now().isBefore(end)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    await near.close();
+    await siblingListener.close();
+    expect(asked, {soon, never});
+    expect(shown, isEmpty);
+    expect(await second.node.proposals(lagging), isEmpty);
+
+    // The share arrives: the proposal shows.
+    sharedThere.add((c.hex, soon));
+    expect(
+      [for (final p in await second.node.proposals(lagging)) p.proposalId],
+      [soonId],
+    );
+    // The other share does not come within the holding time.
+    later = const Duration(days: 15);
+    expect(
+      [for (final p in await second.node.proposals(lagging)) p.proposalId],
+      [soonId],
+    );
+    sharedThere.add((c.hex, never));
+    expect(
+      [for (final p in await second.node.proposals(lagging)) p.proposalId],
+      [soonId],
+    );
   });
 
   test('a proposal of a list element is shown as a value the device cannot '

@@ -179,6 +179,7 @@ extension _OwnerProposals on AxtNode {
           return [...shareSent, ...did.sent];
         });
         if (result.result == 'taken') {
+          await _rememberShown(await _set(), {'$signer/$proposalId'});
           await handlers!.onProposal(
             _proposalFrom(await _set(), message, sender),
           );
@@ -201,38 +202,64 @@ extension _OwnerProposals on AxtNode {
     }
   }
 
-  /// The kept proposals whose record is there on [device], by the SHA-256
-  /// of their bytes.
-  static Set<String> _showable(SetDevice device) => {
-    for (final message in device.keptProposals())
-      if (device.records[uuidKey(decodeMessage(message).record!.id)]
-          case final held? when !held.state.deleted)
-        _hex(crypto.sha256.convert(message).bytes),
-  };
+  /// The kept proposals that the app was shown, as `signer/proposal id`
+  /// (sections 15.4 and 17.1).
+  Future<Set<String>> _shownProposals() async {
+    final stored = await _store.read('shownproposals');
+    return stored == null
+        ? {}
+        : (_decode(stored)! as List<Object?>).cast<String>().toSet();
+  }
 
-  /// Shows the app each kept proposal that a merge with a sibling made
-  /// showable: forwarded to it, or its record reached it, since [before]
-  /// (section 17.1), while its record is shared with the proposer. Nothing
-  /// goes to the proposer. Runs in the caller's transaction.
-  Future<void> _showMerged(
-    SetDevice device,
-    Set<String> before,
-    ProposalHandlers handlers,
-  ) async {
+  /// Adds [shown] to the proposals that the app was shown, and forgets
+  /// those [device] no longer keeps.
+  Future<void> _rememberShown(SetDevice device, Set<String> shown) async {
+    final kept = {
+      for (final message in device.keptProposals()) _proposalKey(message),
+    };
+    final all = (await _shownProposals())
+      ..addAll(shown)
+      ..retainAll(kept);
+    await _store.write('shownproposals', _encode(all.toList()..sort()));
+  }
+
+  /// The kept `PROPOSAL` [message] as `signer/proposal id`.
+  static String _proposalKey(Uint8List message) {
+    final envelope = decodeMessage(message);
+    final body =
+        decodeBody(Kind.proposal, envelope.body)! as Map<String, Object?>;
+    return '${_hex(envelope.sender)}/${body['proposal_id']}';
+  }
+
+  /// Shows the app each kept proposal that it was not shown yet and that a
+  /// merge with a sibling made showable: its record is there on [device]
+  /// and shared with the proposer, and the app holds no answer to it
+  /// (section 17.1). Nothing goes to the proposer. Runs in the caller's
+  /// transaction.
+  Future<void> _showMerged(SetDevice device, ProposalHandlers handlers) async {
     final receiver = await _receiver();
+    final shown = await _shownProposals();
+    final now = <String>{};
     for (final message in device.keptProposals()) {
-      final hash = _hex(crypto.sha256.convert(message).bytes);
-      if (before.contains(hash) || !_showable(device).contains(hash)) {
-        continue;
-      }
+      final key = _proposalKey(message);
       final envelope = decodeMessage(message);
+      final held = device.records[uuidKey(envelope.record!.id)];
       final sender = receiver.senderOf(_hex(envelope.sender))?.name;
-      if (sender == null ||
-          !await handlers.mayPropose(sender, envelope.record!.id)) {
+      if (shown.contains(key) ||
+          held == null ||
+          held.state.deleted ||
+          sender == null) {
         continue;
       }
-      await handlers.onProposal(_proposalFrom(device, message, sender));
+      final proposal = _proposalFrom(device, message, sender);
+      if (await handlers.answerOf(sender, proposal.proposalId) != null ||
+          !await handlers.mayPropose(sender, proposal.id)) {
+        continue;
+      }
+      now.add(key);
+      await handlers.onProposal(proposal);
     }
+    if (now.isNotEmpty) await _rememberShown(device, now);
   }
 
   /// The kept `PROPOSAL` [message] of the app of [sender] as the app sees
@@ -278,16 +305,20 @@ extension _OwnerProposals on AxtNode {
     );
   }
 
-  /// The kept proposals that the app still shows: one whose record the app
-  /// no longer shares with its proposer, or whose answer the app's records
-  /// hold, is dropped without a reply (sections 15.4 and 17.1). Gives them
-  /// with the keys that signed them.
+  /// The kept proposals that the app still shows, with the keys that
+  /// signed them. One whose answer the app's records hold ends; one the app
+  /// was shown whose record is gone or no longer shared with its proposer is
+  /// dropped without a reply (section 15.4); one the app was never shown
+  /// waits, unshown, for its record or its share until the holding time
+  /// has passed since the device took it (section 17.1).
   Future<List<(String, Proposal)>> _openProposals(
     ProposalHandlers handlers,
   ) async {
     final receiver = await _receiver();
+    final shown = await _shownProposals();
     final open = <(String, Proposal)>[];
     final ended = <(String, String, String?)>[];
+    final waiting = <(String, String)>[];
     final device = await _set();
     for (final message in device.keptProposals()) {
       final envelope = decodeMessage(message);
@@ -305,15 +336,17 @@ extension _OwnerProposals on AxtNode {
           proposal.proposalId,
           answer.accepted ? 'ACCEPTED' : 'DECLINED',
         ));
-      } else if (held == null ||
-          held.state.deleted ||
-          !await handlers.mayPropose(sender, proposal.id)) {
+      } else if (held != null &&
+          !held.state.deleted &&
+          await handlers.mayPropose(sender, proposal.id)) {
+        open.add((signer, proposal));
+      } else if (shown.contains(_proposalKey(message))) {
         ended.add((signer, proposal.proposalId, null));
       } else {
-        open.add((signer, proposal));
+        waiting.add((signer, proposal.proposalId));
       }
     }
-    if (ended.isNotEmpty) {
+    if (ended.isNotEmpty || waiting.isNotEmpty) {
       _toSiblings(
         await _setStep((device, _) async {
           final sent = <Uint8List>[];
@@ -326,10 +359,18 @@ extension _OwnerProposals on AxtNode {
               );
             }
           }
+          for (final (signer, proposalId) in waiting) {
+            if (device.keptLong(signer, proposalId)) {
+              device.dropProposal(signer, proposalId);
+            }
+          }
           return sent;
         }),
       );
     }
+    await _rememberShown(await _set(), {
+      for (final (signer, p) in open) '$signer/${p.proposalId}',
+    });
     return open;
   }
 

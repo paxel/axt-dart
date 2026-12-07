@@ -3853,6 +3853,13 @@ final class SetDevice {
         sender._proposals[pid]!.message,
   ];
 
+  /// Whether the device took the kept proposal [proposalId] of the sender
+  /// [signer] the holding time ago or longer (shares.md, section 17.1).
+  bool keptLong(String signer, String proposalId) {
+    final p = _senderOf(signer)?._proposals[uuidKey(proposalId) ?? ''];
+    return p != null && day - p.day >= holdingDays;
+  }
+
   /// Drops the kept proposal [proposalId] of the sender [signer] without an
   /// answer (shares.md, section 15.4).
   void dropProposal(String signer, String proposalId) =>
