@@ -34,15 +34,16 @@ void main() {
       listener.addresses.map((a) => a.address),
       isNot(contains('192.0.2.1')),
     );
+    final connections = StreamIterator(listener.connections);
     for (final address in listener.addresses) {
-      final accepted = listener.connections.first;
       final near = await LocalConnection.connect(
         addresses: [address],
         port: listener.port,
         seed: client.seed,
         expectedKey: server.public,
       );
-      final far = await accepted;
+      expect(await connections.moveNext(), isTrue);
+      final far = connections.current;
       expect((await near.events.first as LocalOpened).key, server.public);
       await near.close();
       await far.close();
