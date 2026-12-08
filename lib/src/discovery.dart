@@ -9,6 +9,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'qr.dart' show isLoopbackAddress;
+
 /// The service type of AXT.
 const String axtServiceType = '_axt._tcp';
 
@@ -415,6 +417,9 @@ final class MdnsCollector {
       if (!targets.contains(name)) continue;
       if ((r.type == _typeA && r.data.length == 4) ||
           (r.type == _typeAaaa && r.data.length == 16)) {
+        // Discovery is not used on the same phone (transports.md, section
+        // 3.4): a loopback address of an announcement is dropped.
+        if (isLoopbackAddress(r.data)) continue;
         final address = InternetAddress.fromRawAddress(r.data);
         final known = _hosts.putIfAbsent(name, () => []);
         if (known.contains(address)) continue;
@@ -460,11 +465,20 @@ final class MdnsCollector {
 /// The default discovery: a Multicast DNS responder and browser of its own
 /// on `dart:io`, over IPv4. On Android the app holds a multicast lock while
 /// it runs; on iOS it needs the multicast entitlement.
+///
+/// Loopback addresses stay out of it both ways, since discovery is not used
+/// on the same phone (`spec/transports.md`, section 3.4): without a network
+/// address an advertisement announces nothing, and a loopback address of
+/// another announcement is dropped; an app left without addresses is not
+/// reported.
 final class MdnsDiscovery implements AxtDiscovery {
-  MdnsDiscovery({this.port = 5353});
+  MdnsDiscovery({this.port = 5353, this.ownAddresses = _ownAddresses});
 
   /// The mDNS port; another only for tests.
   final int port;
+
+  /// The device's addresses to announce; others only for tests.
+  final Future<List<InternetAddress>> Function() ownAddresses;
 
   static final InternetAddress _group = InternetAddress('224.0.0.251');
 
@@ -482,14 +496,16 @@ final class MdnsDiscovery implements AxtDiscovery {
     return socket;
   }
 
+  /// The IPv4 addresses of the device on its networks; none without a
+  /// network, since discovery is not used on the same phone
+  /// (`spec/transports.md`, section 3.4).
   static Future<List<InternetAddress>> _ownAddresses() async {
     final interfaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
     );
-    final addresses = [
+    return [
       for (final i in interfaces) ...i.addresses.where((a) => !a.isLoopback),
     ];
-    return addresses.isEmpty ? [InternetAddress.loopbackIPv4] : addresses;
   }
 
   @override
@@ -499,6 +515,13 @@ final class MdnsDiscovery implements AxtDiscovery {
   }) async {
     // A host name of its own for each advertisement, so that it says
     // nothing about the device either.
+    final addresses = [
+      for (final a in await ownAddresses())
+        if (!isLoopbackAddress(a.rawAddress)) a,
+    ];
+    // Without a network address nothing is announced, until the app
+    // advertises again.
+    if (addresses.isEmpty) return _MdnsAdvertising(() async {});
     final random = Random.secure();
     final host =
         'axt-${List.generate(6, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
@@ -506,7 +529,7 @@ final class MdnsDiscovery implements AxtDiscovery {
       instance: instance,
       port: port,
       host: host,
-      addresses: await _ownAddresses(),
+      addresses: addresses,
     );
     final socket = await _socket();
     void send(Uint8List bytes) => socket.send(bytes, _group, this.port);
