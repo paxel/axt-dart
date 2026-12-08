@@ -107,4 +107,88 @@ void main() {
     expect(back.relay!.url, 'https://relay.example/');
     expect(back.relay!.mailbox, payload.relay!.mailbox);
   });
+
+  test('a code with a loopback address is a same-phone text', () {
+    QrPayload code(List<List<int>> addresses) => QrPayload(
+      signingKey: key,
+      local: QrLocal([for (final a in addresses) Uint8List.fromList(a)], 51734),
+    );
+    final v6 = List.filled(16, 0);
+    List<int> mapped(List<int> v4) => [...List.filled(10, 0), 255, 255, ...v4];
+    expect(QrPayload(signingKey: key).samePhone, isFalse);
+    expect(
+      code([
+        [127, 0, 0, 1],
+      ]).samePhone,
+      isTrue,
+    );
+    expect(
+      code([
+        [127, 9, 8, 7],
+      ]).samePhone,
+      isTrue,
+    );
+    expect(
+      code([
+        [...v6.take(15), 1],
+      ]).samePhone,
+      isTrue,
+    );
+    expect(
+      code([
+        mapped([127, 0, 0, 1]),
+      ]).samePhone,
+      isTrue,
+    );
+    expect(
+      code([
+        [192, 168, 1, 20],
+        [127, 0, 0, 1],
+      ]).samePhone,
+      isTrue,
+    );
+    expect(
+      code([
+        [192, 168, 1, 20],
+      ]).samePhone,
+      isFalse,
+    );
+    expect(
+      code([
+        [128, 0, 0, 1],
+      ]).samePhone,
+      isFalse,
+    );
+    expect(code([v6]).samePhone, isFalse);
+    expect(
+      code([
+        [...v6.take(15), 2],
+      ]).samePhone,
+      isFalse,
+    );
+    expect(
+      code([
+        [...v6.take(14), 1, 1],
+      ]).samePhone,
+      isFalse,
+    );
+    expect(
+      code([
+        mapped([10, 0, 0, 1]),
+      ]).samePhone,
+      isFalse,
+    );
+    expect(
+      code([
+        [...v6.take(10), 0, 255, 127, 0, 0, 1],
+      ]).samePhone,
+      isFalse,
+    );
+    expect(
+      code([
+        [1, ...v6.take(14), 1],
+      ]).samePhone,
+      isFalse,
+    );
+  });
 }

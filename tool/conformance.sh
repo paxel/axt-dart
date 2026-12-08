@@ -5,8 +5,8 @@
 # uv, python3 >= 3.11 and dart.
 set -euo pipefail
 
-AXT_VERSION=0.4.0
-AXT_SHA256=6e4ece4fc8bef3c6af4f677201d1ffab0a0e9c0812b8d7324110d00a6352afae
+AXT_VERSION=0.5.1
+AXT_SHA256=d8b086e06b09d026ad45f8430bfc538f319b2f0b78d8a98e3a61ee22d9e7ae17
 BASE=https://github.com/paxel/axt/releases/download/v$AXT_VERSION
 ARCHIVE=axt-$AXT_VERSION.tar.gz
 BUNDLE=axt-v$AXT_VERSION-provenance.sigstore.json

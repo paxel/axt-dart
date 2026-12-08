@@ -17,8 +17,8 @@ Status: in development; 0.1.0, for AXT 0.1.0, is on [pub.dev](https://pub.dev/pa
 
 ## Conformance
 
-`axt_protocol` conforms to **AXT 0.4.0**, the version of the specification. Its CI runs the
-conformance suite of the [AXT 0.4.0 release](https://github.com/paxel/axt/releases/tag/v0.4.0),
+`axt_protocol` conforms to **AXT 0.5.1**, the version of the specification. Its CI runs the
+conformance suite of the [AXT 0.5.1 release](https://github.com/paxel/axt/releases/tag/v0.5.1),
 pinned by its SHA-256 and checked against its attestation, against the library's own adapter.
 
 It implements the categories every library must implement (`encoding`, `types`, `time`,

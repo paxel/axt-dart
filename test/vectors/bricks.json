@@ -1,6 +1,6 @@
 {
  "format": 1,
- "specification": "0.4.0",
+ "specification": "0.5.1",
  "category": "bricks",
  "description": "Descriptions of types made of typed fields: the schema derived from each, its canonical form and fingerprint, the descriptions that are not valid, and records of a type with relation fields (spec/fields.md).",
  "vectors": [
