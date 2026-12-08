@@ -147,7 +147,6 @@ void main() {
     final listen = await app.node.listen(
       handlers: app.handlers,
       proposals: proposals,
-      address: loopback,
     );
     final incoming = listen.connections.first;
     final raw = await LocalConnection.connect(
@@ -353,7 +352,6 @@ void main() {
     // The second device joins the set of the first.
     final listener = await first.node.listen(
       handlers: first.handlers,
-      address: loopback,
       join: true,
     );
     final accepted = listener.connections.first;
@@ -389,7 +387,6 @@ void main() {
     final siblingListener = await second.node.listen(
       handlers: second.handlers,
       proposals: handlers,
-      address: loopback,
     );
     final siblingAccepted = siblingListener.connections.first;
     final near = await first.node.connect(
@@ -438,7 +435,6 @@ void main() {
     // The second device joins the set of the first.
     final listener = await first.node.listen(
       handlers: first.handlers,
-      address: loopback,
       join: true,
     );
     final accepted = listener.connections.first;
@@ -490,7 +486,6 @@ void main() {
     final siblingListener = await second.node.listen(
       handlers: second.handlers,
       proposals: lagging,
-      address: loopback,
     );
     final siblingAccepted = siblingListener.connections.first;
     final near = await first.node.connect(

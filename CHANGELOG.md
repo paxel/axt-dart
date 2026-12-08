@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - The library conforms to AXT 0.5.1 and passes its conformance suite; its adapter answers `same_phone` for `parse_qr` ([axtdrt-1050](https://github.com/paxel/axt-dart/issues/62)).
+- The code of `listen()` never holds a loopback address: without a network it has no `local`, and `listen()` refuses a loopback `address` ([axtdrt-1051](https://github.com/paxel/axt-dart/issues/63)).
 
 ---
 

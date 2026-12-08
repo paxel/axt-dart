@@ -8,6 +8,7 @@ import 'package:axt_protocol/axt_protocol.dart';
 import 'package:axt_protocol/src/envelope.dart'
     show Envelope, Kind, axtSchema, decodeBody, decodeMessage, maxMessageBytes;
 import 'package:axt_protocol/src/local_connection.dart';
+import 'package:axt_protocol/src/node.dart' show codeLocal;
 import 'package:test/test.dart';
 
 import 'key_fixtures.dart';
@@ -77,10 +78,7 @@ void main() {
     )
   >
   pair(App sender, App receiver) async {
-    final listener = await receiver.node.listen(
-      handlers: receiver.handlers,
-      address: loopback,
-    );
+    final listener = await receiver.node.listen(handlers: receiver.handlers);
     final accepted = listener.connections.first;
     final near = await sender.node.connect(
       addresses: [loopback],
@@ -194,10 +192,7 @@ void main() {
     () async {
       final sender = await app(a, 'Sender');
       final receiver = await app(b, 'Receiver');
-      final listener = await receiver.node.listen(
-        handlers: receiver.handlers,
-        address: loopback,
-      );
+      final listener = await receiver.node.listen(handlers: receiver.handlers);
       final accepted = listener.connections.first;
       final near = await sender.node.connect(
         addresses: [loopback],
@@ -378,6 +373,50 @@ void main() {
     await listener.close();
   });
 
+  test('a listener refuses a loopback address, and its code holds '
+      'none', () async {
+    final node = (await app(a, 'Listener')).node;
+    for (final address in [
+      InternetAddress.loopbackIPv4,
+      InternetAddress.loopbackIPv6,
+      InternetAddress('127.0.0.2'),
+    ]) {
+      await expectLater(
+        node.listen(handlers: (await app(b, 'x')).handlers, address: address),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            contains('listenSamePhone'),
+          ),
+        ),
+      );
+    }
+    final listener = await node.listen(handlers: (await app(b, 'x')).handlers);
+    expect(listener.code.samePhone, isFalse);
+    await listener.close();
+  });
+
+  test('a code without a network address has no local', () {
+    expect(codeLocal([], 4711), isNull);
+    expect(codeLocal([loopback, InternetAddress.loopbackIPv6], 4711), isNull);
+    final local = codeLocal([
+      InternetAddress('192.168.1.20'),
+      loopback,
+      InternetAddress('10.0.0.1'),
+      InternetAddress('10.0.0.2'),
+      InternetAddress('10.0.0.3'),
+      InternetAddress('10.0.0.4'),
+    ], 4711)!;
+    expect(local.port, 4711);
+    expect(local.addresses, [
+      [192, 168, 1, 20],
+      [10, 0, 0, 1],
+      [10, 0, 0, 2],
+      [10, 0, 0, 3],
+    ]);
+  });
+
   test('a listener advertises itself, and gives up its port when it '
       'cannot', () async {
     final node = (await app(a, 'Listener')).node;
@@ -395,7 +434,6 @@ void main() {
     await expectLater(
       node.listen(
         handlers: (await app(b, 'x')).handlers,
-        address: loopback,
         discovery: discovery,
         instance: 'Kitchen',
       ),
@@ -487,7 +525,6 @@ void joinTests() {
   scan(App member, App device) async {
     final listener = await member.node.listen(
       handlers: member.handlers,
-      address: loopback,
       join: true,
     );
     expect(listener.code.join, isTrue);
@@ -527,10 +564,7 @@ void joinTests() {
 
     // The device's chain makes another app take both keys for one sender.
     final other = await app(c, 'Other');
-    final otherListener = await other.node.listen(
-      handlers: other.handlers,
-      address: loopback,
-    );
+    final otherListener = await other.node.listen(handlers: other.handlers);
     final incoming = StreamIterator(otherListener.connections);
     Future<AxtConnection> nextConnection() async {
       await incoming.moveNext();
@@ -595,10 +629,7 @@ void joinTests() {
   test('another app that knows the member takes the new device', () async {
     final member = await app(a, 'Notes');
     final other = await app(c, 'Other');
-    final otherListener = await other.node.listen(
-      handlers: other.handlers,
-      address: loopback,
-    );
+    final otherListener = await other.node.listen(handlers: other.handlers);
     final incoming = StreamIterator(otherListener.connections);
     Future<StreamIterator<ConnectionEvent>> meet(App app) async {
       final connecting = app.node.connect(
@@ -657,10 +688,7 @@ void joinTests() {
       await listener.close();
     }
     // The second device brings its chain to the first.
-    final firstListener = await first.node.listen(
-      handlers: first.handlers,
-      address: loopback,
-    );
+    final firstListener = await first.node.listen(handlers: first.handlers);
     final siblingIn = firstListener.connections.first;
     final sibling = await second.node.connect(
       addresses: [loopback],
@@ -681,10 +709,7 @@ void joinTests() {
     await firstListener.close();
 
     final other = await app(c, 'Other');
-    final otherListener = await other.node.listen(
-      handlers: other.handlers,
-      address: loopback,
-    );
+    final otherListener = await other.node.listen(handlers: other.handlers);
     final incoming = StreamIterator(otherListener.connections);
     var connecting = newest.node.connect(
       addresses: [loopback],
@@ -731,17 +756,13 @@ void joinTests() {
     final device = await app(b, 'Notes');
     final listener = await member.node.listen(
       handlers: member.handlers,
-      address: loopback,
       join: true,
     );
     await expectLater(
       device.node.connectToCode(listener.code, handlers: device.handlers),
       throwsArgumentError,
     );
-    final plain = await member.node.listen(
-      handlers: member.handlers,
-      address: loopback,
-    );
+    final plain = await member.node.listen(handlers: member.handlers);
     await expectLater(
       device.node.connectToCode(
         plain.code,
@@ -766,11 +787,7 @@ void joinTests() {
     await next<Joined>(nearEvents);
     await listener.close();
     final third = await app(c, 'Notes');
-    final again = await third.node.listen(
-      handlers: third.handlers,
-      address: loopback,
-      join: true,
-    );
+    final again = await third.node.listen(handlers: third.handlers, join: true);
     await expectLater(
       member.node.connectToCode(
         again.code,
@@ -807,7 +824,6 @@ void removalTests() {
   Future<void> join(App member, App device) async {
     final listener = await member.node.listen(
       handlers: member.handlers,
-      address: loopback,
       join: true,
     );
     final accepted = listener.connections.first;
@@ -857,20 +873,14 @@ void removalTests() {
 
       // The device is connected with another app, and listens.
       final other = await app(c, 'Other');
-      final otherListener = await other.node.listen(
-        handlers: other.handlers,
-        address: loopback,
-      );
+      final otherListener = await other.node.listen(handlers: other.handlers);
       final toOther = await device.node.connect(
         addresses: [loopback],
         port: otherListener.port,
         handlers: device.handlers,
       );
       final toOtherEvents = eventsUntilEnd(toOther);
-      final listen = await device.node.listen(
-        handlers: device.handlers,
-        address: loopback,
-      );
+      final listen = await device.node.listen(handlers: device.handlers);
       final incoming = listen.connections.first;
       // The member sends the removal as its chain, then its manifest.
       final raw = await LocalConnection.connect(
@@ -921,10 +931,7 @@ void removalTests() {
 
   test('a message above the limit is answered with TOO_LARGE', () async {
     final receiver = await app(b, 'Notes');
-    final listen = await receiver.node.listen(
-      handlers: receiver.handlers,
-      address: loopback,
-    );
+    final listen = await receiver.node.listen(handlers: receiver.handlers);
     final incoming = listen.connections.first;
     final raw = await LocalConnection.connect(
       addresses: [loopback],
@@ -984,10 +991,7 @@ void removalTests() {
     App to,
     TestKey key,
   ) async {
-    final listen = await to.node.listen(
-      handlers: to.handlers,
-      address: loopback,
-    );
+    final listen = await to.node.listen(handlers: to.handlers);
     final incoming = listen.connections.first;
     final raw = await LocalConnection.connect(
       addresses: [loopback],
@@ -1035,10 +1039,7 @@ void removalTests() {
 
   test('a connection to a device removed meanwhile ends at once', () async {
     final device = await app(b, 'Notes');
-    final listen = await device.node.listen(
-      handlers: device.handlers,
-      address: loopback,
-    );
+    final listen = await device.node.listen(handlers: device.handlers);
     final incoming = listen.connections.first;
     device.store.data['removed'] = utf8.encode('true');
     final raw = await LocalConnection.connect(
@@ -1086,11 +1087,7 @@ void removalTests() {
     (LocalConnection, StreamIterator<LocalEvent>, AxtConnection, AxtListener)
   >
   rawToJoin(App to, TestKey key) async {
-    final listen = await to.node.listen(
-      handlers: to.handlers,
-      address: loopback,
-      join: true,
-    );
+    final listen = await to.node.listen(handlers: to.handlers, join: true);
     final incoming = listen.connections.first;
     final raw = await LocalConnection.connect(
       addresses: [loopback],

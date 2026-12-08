@@ -566,16 +566,6 @@ final class AxtNode {
     );
   });
 
-  /// Listens on the local network on [address] (all IPv4 addresses when
-  /// null) and [port] (0: one of the system's choice), with a certificate
-  /// made for this time of listening. With [discovery] and [instance], it
-  /// advertises itself under [instance] until [AxtListener.close].
-  ///
-  /// The records of every connection go through [handlers], as in [apply].
-  ///
-  /// With [join], the listener's code is a join code, by which a new device
-  /// of the app's user joins the app's set: a connection to it brings
-  /// [JoinRequested] for one new device (`spec/transports.md`, section 4.7).
   /// Reports that the app's user changed the received record [id] of
   /// [sender] to [value]: the fields that differ from what the sender sent
   /// go to the other devices of the set as the owner's values
@@ -731,6 +721,24 @@ final class AxtNode {
     return value;
   }
 
+  /// Listens on the local network on [address] (all IPv4 addresses when
+  /// null) and [port] (0: one of the system's choice), with a certificate
+  /// made for this time of listening. With [discovery] and [instance], it
+  /// advertises itself under [instance] until [AxtListener.close].
+  ///
+  /// The records of every connection go through [handlers], as in [apply].
+  ///
+  /// With [join], the listener's code is a join code, by which a new device
+  /// of the app's user joins the app's set: a connection to it brings
+  /// [JoinRequested] for one new device (`spec/transports.md`, section 4.7).
+  ///
+  /// The code never holds a loopback address, which would make it a
+  /// same-phone text (`spec/transports.md`, section 3.4): without a network
+  /// address it has no `local`, and serves only to compare the key in
+  /// person; a join code then has no text. Two apps on the same phone use
+  /// [listenSamePhone].
+  ///
+  /// Throws [ArgumentError] for a loopback [address].
   Future<AxtListener> listen({
     required RecordHandlers handlers,
     ProposalHandlers? proposals,
@@ -740,6 +748,13 @@ final class AxtNode {
     String? instance,
     bool join = false,
   }) async {
+    if (address != null && address.isLoopback) {
+      throw ArgumentError.value(
+        address,
+        'address',
+        'a loopback address makes a same-phone text; use listenSamePhone()',
+      );
+    }
     await _checkNotRemoved();
     final local = await LocalListener.bind(
       address: address ?? InternetAddress.anyIPv4,
@@ -778,10 +793,7 @@ final class AxtNode {
       ),
       QrPayload(
         signingKey: publicKey,
-        local: QrLocal([
-          for (final a in addresses.take(limit('transports.qr_addresses')))
-            a.rawAddress,
-        ], local.port),
+        local: codeLocal(addresses, local.port),
         join: join,
       ),
     );
@@ -790,15 +802,16 @@ final class AxtNode {
     return listener;
   }
 
-  /// The IPv4 addresses of the device on its networks, for its code.
+  /// The IPv4 addresses of the device on its networks, for its code; none
+  /// without a network. A loopback address would make the code a
+  /// same-phone text (`spec/transports.md`, section 3.4).
   static Future<List<InternetAddress>> _localAddresses() async {
     final interfaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
     );
-    final addresses = [
+    return [
       for (final i in interfaces) ...i.addresses.where((a) => !a.isLoopback),
     ];
-    return addresses.isEmpty ? [InternetAddress.loopbackIPv4] : addresses;
   }
 
   /// Connects to the first of [addresses] that answers on [port], such as
@@ -1623,4 +1636,15 @@ final class AxtNode {
       ]),
     );
   });
+}
+
+/// The `local` of a listener's code: the first [addresses] the code holds,
+/// none of them a loopback address, which would make the code a same-phone
+/// text (`spec/transports.md`, section 3.4); null when none is left.
+QrLocal? codeLocal(List<InternetAddress> addresses, int port) {
+  final kept = [
+    for (final a in addresses)
+      if (!a.isLoopback) a.rawAddress,
+  ].take(limit('transports.qr_addresses')).toList();
+  return kept.isEmpty ? null : QrLocal(kept, port);
 }
