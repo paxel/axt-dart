@@ -1268,12 +1268,27 @@ void removalTests() {
 
   test('a joining device takes no chain that does not add it', () async {
     final device = await app(b, 'Notes');
-    final member = await LocalListener.bind(address: loopback, seed: a.seed);
+    // A join code never names loopback, which would make it a same-phone
+    // text: the member listens on a network address.
+    final network = [
+      for (final i in await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+      ))
+        ...i.addresses.where((a) => !a.isLoopback),
+    ];
+    if (network.isEmpty) {
+      markTestSkipped('no network address here');
+      return;
+    }
+    final member = await LocalListener.bind(
+      address: network.first,
+      seed: a.seed,
+    );
     final accepted = member.connections.first;
     final near = await device.node.connectToCode(
       QrPayload(
         signingKey: a.public,
-        local: QrLocal([loopback.rawAddress], member.port),
+        local: QrLocal([network.first.rawAddress], member.port),
         join: true,
       ),
       handlers: device.handlers,
