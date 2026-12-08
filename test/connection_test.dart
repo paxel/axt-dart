@@ -496,6 +496,27 @@ void main() {
     }
   });
 
+  test('a listener on one network address names it in its code', () async {
+    final network = [
+      for (final i in await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+      ))
+        ...i.addresses.where((a) => !a.isLoopback),
+    ];
+    if (network.isEmpty) {
+      markTestSkipped('no network address here');
+      return;
+    }
+    final node = (await app(a, 'Listener')).node;
+    final listener = await node.listen(
+      handlers: (await app(b, 'x')).handlers,
+      address: network.first,
+    );
+    expect(listener.code.local!.addresses, [network.first.rawAddress]);
+    expect(listener.code.samePhone, isFalse);
+    await listener.close();
+  });
+
   test('a code without a network address has no local', () {
     expect(codeLocal([], 4711), isNull);
     expect(codeLocal([loopback, InternetAddress.loopbackIPv6], 4711), isNull);
