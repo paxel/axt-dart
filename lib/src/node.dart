@@ -887,6 +887,14 @@ final class AxtNode {
 
   /// Connects to the app of a scanned [code] on the local network.
   ///
+  /// A same-phone text ([QrPayload.samePhone]), handed over by another app
+  /// on the same phone, connects to the loopback addresses of its `local`
+  /// only, in their order, and to no other of its addresses
+  /// (`spec/transports.md`, section 3.4). Its key is not confirmed in
+  /// person: the app asks its user before [AxtConnection.acceptPeer], as
+  /// for any first contact (`spec/keys.md`, section 3.2). A same-phone
+  /// text never joins: a device joins by a code scanned in person.
+  ///
   /// With [join], which the app sets only when its user asked to join, the
   /// code must be a join code: the app asks the device that shows it to add
   /// it to that device's set, and the connection reports [Joined] or
@@ -895,8 +903,9 @@ final class AxtNode {
   /// the app opens the library with a new signing key before it sends
   /// anything else.
   ///
-  /// Throws [ArgumentError] for a code without `local`, for a join code
-  /// without [join] and for [join] with another code; [StateError] for
+  /// Throws [ArgumentError] for a code without `local`, for a same-phone
+  /// text that is a join code, for a join code without [join] and for
+  /// [join] with another code; [StateError] for
   /// [join] when the app's set has or had another device; and
   /// [SocketException] when no address answers.
   Future<AxtConnection> connectToCode(
@@ -908,6 +917,15 @@ final class AxtNode {
     final local = code.local;
     if (local == null) {
       throw ArgumentError.value(code, 'code', 'no local network address');
+    }
+    final samePhone = code.samePhone;
+    if (samePhone && code.join) {
+      throw ArgumentError.value(
+        code,
+        'code',
+        'a same-phone text cannot join; a device joins by a code scanned in '
+            'person',
+      );
     }
     if (code.join != join) {
       throw ArgumentError.value(
@@ -925,7 +943,8 @@ final class AxtNode {
       await LocalConnection.connect(
         addresses: [
           for (final address in local.addresses)
-            InternetAddress.fromRawAddress(address),
+            if (!samePhone || isLoopbackAddress(address))
+              InternetAddress.fromRawAddress(address),
         ],
         port: local.port,
         seed: _seed,

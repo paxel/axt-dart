@@ -433,6 +433,69 @@ void main() {
     await listener.close();
   });
 
+  test('a same-phone text connects to its loopback addresses only', () async {
+    final listening = await app(a, 'Listening');
+    final other = await app(b, 'Other');
+    final listener = await listening.node.listenSamePhone(
+      handlers: listening.handlers,
+    );
+    final network = [
+      for (final i in await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+      ))
+        ...i.addresses.where((a) => !a.isLoopback),
+    ];
+    // Another key listens on the network address at the same port: a
+    // connection there would fail the HELLO of the text's key.
+    final impostor = network.isEmpty
+        ? null
+        : await LocalListener.bind(
+            address: network.first,
+            port: listener.port,
+            seed: (await TestKey.named('connection c')).seed,
+          );
+    final code = QrPayload(
+      signingKey: listening.node.publicKey,
+      local: QrLocal([
+        if (network.isNotEmpty) network.first.rawAddress,
+        loopback.rawAddress,
+      ], listener.port),
+    );
+    expect(code.samePhone, isTrue);
+    final accepted = listener.connections.first;
+    final near = await other.node.connectToCode(code, handlers: other.handlers);
+    final far = await accepted;
+    final connected = await near.events.first as PeerConnected;
+    expect(connected.key, listening.node.publicKey);
+    expect(connected.firstContact, isTrue);
+    await near.close();
+    await far.close();
+    await listener.close();
+    await impostor?.close();
+  });
+
+  test('a same-phone text never joins', () async {
+    final other = await app(b, 'Other');
+    final code = QrPayload(
+      signingKey: a.public,
+      local: QrLocal([loopback.rawAddress], 51734),
+      join: true,
+    );
+    expect(code.samePhone, isTrue);
+    for (final join in [false, true]) {
+      await expectLater(
+        other.node.connectToCode(code, handlers: other.handlers, join: join),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            contains('scanned in person'),
+          ),
+        ),
+      );
+    }
+  });
+
   test('a code without a network address has no local', () {
     expect(codeLocal([], 4711), isNull);
     expect(codeLocal([loopback, InternetAddress.loopbackIPv6], 4711), isNull);

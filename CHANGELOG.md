@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - `listenSamePhone()` listens for another app on the same phone on `127.0.0.1` and `::1`; its code is a same-phone text to hand over as an `axt:` link ([axtdrt-1052](https://github.com/paxel/axt-dart/issues/64)).
+- `connectToCode()` takes a same-phone text: it connects to the text's loopback addresses only, and refuses one that is a join code ([axtdrt-1053](https://github.com/paxel/axt-dart/issues/65)).
 - `QrPayload.samePhone` tells whether a code is a same-phone text, one with a loopback address in `local` ([axtdrt-1050](https://github.com/paxel/axt-dart/issues/62)).
 
 ### Changed
