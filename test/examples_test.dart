@@ -81,6 +81,8 @@ void main() {
           check(Person.avroType, writer, body);
         case 'axt.example.v1.Pet':
           check(Pet.avroType, writer, body);
+        case 'axt.example.v1.Place':
+          check(Place.avroType, writer, body);
         default:
           check(Task.avroType, writer, body);
       }
@@ -134,6 +136,21 @@ void main() {
     }
     for (final t in all<Task>('axt.example.v1.Task')) {
       same(t, t.copyWith());
+    }
+    for (final p in all<Place>('axt.example.v1.Place')) {
+      same(p, p.copyWith());
+      if (p.address case final address?) same(address, address.copyWith());
+      if (p.position case final position?) {
+        same(position, position.copyWith());
+      }
+      for (final x in p.phones) {
+        same(x, x.copyWith());
+      }
+      for (final x in p.emails) {
+        same(x, x.copyWith());
+      }
+      relations.addAll(p.relations);
+      extensions.addAll(p.extensions);
     }
     for (final e in extensions) {
       same(e, e.copyWith());
@@ -213,6 +230,7 @@ void main() {
     withExtension(Measurement.avroType, 'axt.example.v1.Measurement');
     withExtension(Note.avroType, 'axt.example.v1.Note');
     withExtension(Person.avroType, 'axt.example.v1.Person');
+    withExtension(Place.avroType, 'axt.example.v1.Place');
     withExtension(Task.avroType, 'axt.example.v1.Task');
     final relation =
         AxtRelation.avroType.toAvro(
