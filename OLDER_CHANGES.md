@@ -2,6 +2,14 @@
 
 Versions before the current one, with their release dates.
 
+## [0.4.0] - 2026-12-08
+
+### Added
+- The example type Place of AXT 0.4.0 ships generated in `package:axt_protocol/examples.dart` ([axtdrt-1048](https://github.com/paxel/axt-dart/issues/59)).
+
+### Changed
+- The library conforms to AXT 0.4.0 and passes its conformance suite, the relation kinds `axt.parent` and `axt.located_at` included ([axtdrt-1047](https://github.com/paxel/axt-dart/issues/58)).
+
 ## [0.3.1] - 2026-12-07
 
 ### Added
