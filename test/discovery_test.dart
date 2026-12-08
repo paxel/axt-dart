@@ -17,6 +17,32 @@ void main() {
 
   DnsMessage roundTrip(Uint8List bytes) => DnsMessage.decode(bytes)!;
 
+  /// A socket that collects the mDNS responses sent to [port], or null
+  /// with the test skipped where multicast cannot be joined.
+  Future<(RawDatagramSocket, List<DnsMessage>)?> responsesOn(int port) async {
+    final sent = <DnsMessage>[];
+    final RawDatagramSocket browser;
+    try {
+      browser = await RawDatagramSocket.bind(
+        InternetAddress.anyIPv4,
+        port,
+        reuseAddress: true,
+        reusePort: true,
+      );
+      browser.joinMulticast(InternetAddress('224.0.0.251'));
+    } on SocketException catch (e) {
+      markTestSkipped('no multicast here: $e');
+      return null;
+    }
+    browser.listen((event) {
+      final datagram = browser.receive();
+      if (datagram == null) return;
+      final message = DnsMessage.decode(datagram.data);
+      if (message != null && message.response) sent.add(message);
+    });
+    return (browser, sent);
+  }
+
   test('a browse query is answered with PTR, SRV, TXT and A', () {
     final answer = advert('Kitchen tablet').answer(roundTrip(browseQuery()))!;
     final message = roundTrip(answer);
@@ -231,26 +257,9 @@ void main() {
   }, timeout: const Timeout(Duration(seconds: 20)));
 
   test('an advertisement is announced again after a second', () async {
-    final sent = <DnsMessage>[];
-    final RawDatagramSocket browser;
-    try {
-      browser = await RawDatagramSocket.bind(
-        InternetAddress.anyIPv4,
-        53536,
-        reuseAddress: true,
-        reusePort: true,
-      );
-      browser.joinMulticast(InternetAddress('224.0.0.251'));
-    } on SocketException catch (e) {
-      markTestSkipped('no multicast here: $e');
-      return;
-    }
-    browser.listen((event) {
-      final datagram = browser.receive();
-      if (datagram == null) return;
-      final message = DnsMessage.decode(datagram.data);
-      if (message != null && message.response) sent.add(message);
-    });
+    final listening = await responsesOn(53536);
+    if (listening == null) return;
+    final (browser, sent) = listening;
     final advertising = await MdnsDiscovery(port: 53536)
         .advertise(instance: 'axt again', port: 40998);
     await Future<void>.delayed(const Duration(milliseconds: 1500));
@@ -265,26 +274,9 @@ void main() {
   });
 
   test('without a network address nothing is announced', () async {
-    final sent = <DnsMessage>[];
-    final RawDatagramSocket browser;
-    try {
-      browser = await RawDatagramSocket.bind(
-        InternetAddress.anyIPv4,
-        53537,
-        reuseAddress: true,
-        reusePort: true,
-      );
-      browser.joinMulticast(InternetAddress('224.0.0.251'));
-    } on SocketException catch (e) {
-      markTestSkipped('no multicast here: $e');
-      return;
-    }
-    browser.listen((event) {
-      final datagram = browser.receive();
-      if (datagram == null) return;
-      final message = DnsMessage.decode(datagram.data);
-      if (message != null && message.response) sent.add(message);
-    });
+    final listening = await responsesOn(53537);
+    if (listening == null) return;
+    final (browser, sent) = listening;
     for (final own in [
       <InternetAddress>[],
       [InternetAddress.loopbackIPv4],
