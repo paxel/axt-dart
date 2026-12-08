@@ -277,14 +277,17 @@ final class LocalConnection {
 /// A server that listens while the app shows its code or advertises
 /// itself, with a certificate made for this time of listening.
 final class LocalListener {
-  LocalListener._(this._server, this.certificate);
+  LocalListener._(this._servers, this.certificate);
 
   /// Listens on [address] and [port] (0: a port of the system's choice),
-  /// with the signing key [seed].
+  /// and on each of [alsoOn] at the same port, with the signing key [seed].
+  /// An address of [alsoOn] that cannot be bound, such as `::1` on a
+  /// system without IPv6, is left out of [addresses].
   static Future<LocalListener> bind({
     required InternetAddress address,
     required List<int> seed,
     int port = 0,
+    List<InternetAddress> alsoOn = const [],
     ConnectionTimes? times,
   }) async {
     final certificate = ServerCertificate.generate();
@@ -296,47 +299,60 @@ final class LocalListener {
       ..usePrivateKeyBytes(certificate.privateKeyPem)
       ..setAlpnProtocols(const [alpnProtocol], true);
     final chosen = times ?? ConnectionTimes.standard();
-    // A plain TCP server, so that the time to open runs from the TCP
+    // Plain TCP servers, so that the time to open runs from the TCP
     // connection, the TLS handshake included (section 4.6).
-    final server = await RawServerSocket.bind(address, port);
-    final listener = LocalListener._(server, certificate);
-    server.listen(
-      (tcp) async {
-        final openBy = DateTime.now().add(chosen.open);
-        final RawSecureSocket socket;
-        try {
-          socket = await RawSecureSocket.secureServer(
-            tcp,
-            context(),
-          ).timeout(chosen.open);
-        } on Object {
-          // Closing the TCP connection also ends a stalled handshake.
-          unawaited(tcp.close().then((_) {}, onError: (_) {}));
-          return;
-        }
-        if (listener._connections.isClosed) {
-          unawaited(socket.close().then((_) {}, onError: (_) {}));
-          return;
-        }
-        final connection = LocalConnection._(
-          _Tls(socket),
-          ConnectionRole.server,
-          certificate.sha256,
-          null,
-          seed,
-          chosen,
-          openBy,
-        );
-        connection._start();
-        listener._connections.add(connection);
-      },
-      onError: (_) {},
-      onDone: listener._connections.close,
-    );
+    final first = await RawServerSocket.bind(address, port);
+    final servers = [first];
+    for (final other in alsoOn) {
+      try {
+        servers.add(await RawServerSocket.bind(other, first.port));
+      } on SocketException {
+        continue;
+      }
+    }
+    final listener = LocalListener._(servers, certificate);
+    var open = servers.length;
+    for (final server in servers) {
+      server.listen(
+        (tcp) async {
+          final openBy = DateTime.now().add(chosen.open);
+          final RawSecureSocket socket;
+          try {
+            socket = await RawSecureSocket.secureServer(
+              tcp,
+              context(),
+            ).timeout(chosen.open);
+          } on Object {
+            // Closing the TCP connection also ends a stalled handshake.
+            unawaited(tcp.close().then((_) {}, onError: (_) {}));
+            return;
+          }
+          if (listener._connections.isClosed) {
+            unawaited(socket.close().then((_) {}, onError: (_) {}));
+            return;
+          }
+          final connection = LocalConnection._(
+            _Tls(socket),
+            ConnectionRole.server,
+            certificate.sha256,
+            null,
+            seed,
+            chosen,
+            openBy,
+          );
+          connection._start();
+          listener._connections.add(connection);
+        },
+        onError: (_) {},
+        onDone: () {
+          if (--open == 0) listener._connections.close();
+        },
+      );
+    }
     return listener;
   }
 
-  final RawServerSocket _server;
+  final List<RawServerSocket> _servers;
 
   /// The certificate of this time of listening; its key is never stored.
   final ServerCertificate certificate;
@@ -344,13 +360,22 @@ final class LocalListener {
   final StreamController<LocalConnection> _connections = StreamController();
 
   /// The port it listens on.
-  int get port => _server.port;
+  int get port => _servers.first.port;
+
+  /// The addresses it listens on, in the order they were given.
+  List<InternetAddress> get addresses => [
+    for (final server in _servers) server.address,
+  ];
 
   /// The connections of clients, each started.
   Stream<LocalConnection> get connections => _connections.stream;
 
   /// Stops listening; open connections stay.
-  Future<void> close() => _server.close();
+  Future<void> close() async {
+    for (final server in _servers) {
+      await server.close();
+    }
+  }
 }
 
 List<int> _sha256(List<int> der) => crypto.sha256.convert(der).bytes;

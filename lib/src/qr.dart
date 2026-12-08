@@ -113,6 +113,12 @@ final class QrPayload {
   /// Whether the code is a join code, for a new device of the same owner.
   final bool join;
 
+  /// Whether the code is a same-phone text: any address of [local] is a
+  /// loopback address, in `127.0.0.0/8`, `::1`, or `127.0.0.0/8` mapped
+  /// into IPv6 (`spec/transports.md`, section 3.4). The content decides,
+  /// not the way the text arrived.
+  bool get samePhone => local?.addresses.any(isLoopbackAddress) ?? false;
+
   /// The payload: the payload version `01` and the `axt.QrPayload`.
   ///
   /// Throws [AxtException] `QR_INVALID` for a payload that breaks a rule.
@@ -189,6 +195,25 @@ final class QrPayload {
 
 AxtException _invalid(String message) =>
     AxtException(ErrorCode.qrInvalid, message);
+
+/// Whether the raw [address], 4 or 16 bytes, is a loopback address: in
+/// `127.0.0.0/8`, `::1`, or `127.0.0.0/8` mapped into IPv6
+/// (`spec/transports.md`, section 3.4).
+bool isLoopbackAddress(List<int> address) {
+  if (address.length == 4) return address[0] == 127;
+  if (address.length != 16) return false;
+  for (var i = 0; i < 10; i++) {
+    if (address[i] != 0) return false;
+  }
+  if (address[10] == 0 && address[11] == 0) {
+    // ::1, and no other address of the first 12 zero bytes.
+    for (var i = 12; i < 15; i++) {
+      if (address[i] != 0) return false;
+    }
+    return address[15] == 1;
+  }
+  return address[10] == 0xff && address[11] == 0xff && address[12] == 127;
+}
 
 const String _alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 

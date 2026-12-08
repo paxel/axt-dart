@@ -30,7 +30,7 @@ void main() {
       {
         'id': 'hello',
         'output': {
-          'name': 'axt_protocol (AXT 0.4.0)',
+          'name': 'axt_protocol (AXT 0.5.1)',
           'categories': implementedCategories,
         },
       },

@@ -786,6 +786,12 @@ final class AxtConnection {
   /// The user accepted the key of a first contact
   /// (`spec/keys.md`, section 3.2): it becomes a known sender, and the
   /// messages kept until now are processed.
+  ///
+  /// After a code scanned in person the app may accept without asking. A
+  /// connection opened by a same-phone text, or to an app's
+  /// [AxtNode.listenSamePhone], is trust on first use: the app asks its
+  /// user first, with the app name of [ManifestReceived] and the
+  /// [PeerConnected.shortFingerprint].
   Future<void> acceptPeer() => _queue = _queue.then((_) async {
     if (_ended || _accepted || _peer == null) return;
     final node = _node;

@@ -1,6 +1,6 @@
 {
  "format": 1,
- "specification": "0.4.0",
+ "specification": "0.5.1",
  "category": "qr",
  "description": "The payload of the QR code and its text (spec/transports.md, section 3).",
  "vectors": [
@@ -26,7 +26,8 @@
        "mailbox": "b3774fffae905d5721a9b398cd04f6d400afb09cb8cff3e216c3a3ba77c60063"
       },
       "join": false
-     }
+     },
+     "same_phone": false
     }
    }
   },
@@ -52,7 +53,8 @@
        "mailbox": "b3774fffae905d5721a9b398cd04f6d400afb09cb8cff3e216c3a3ba77c60063"
       },
       "join": false
-     }
+     },
+     "same_phone": false
     }
    }
   },
@@ -78,7 +80,8 @@
        "mailbox": "b3774fffae905d5721a9b398cd04f6d400afb09cb8cff3e216c3a3ba77c60063"
       },
       "join": false
-     }
+     },
+     "same_phone": false
     }
    }
   },
@@ -96,7 +99,8 @@
       "local": null,
       "relay": null,
       "join": false
-     }
+     },
+     "same_phone": false
     }
    }
   },
@@ -127,7 +131,8 @@
        "mailbox": "b3774fffae905d5721a9b398cd04f6d400afb09cb8cff3e216c3a3ba77c60063"
       },
       "join": true
-     }
+     },
+     "same_phone": false
     }
    }
   },
@@ -153,7 +158,8 @@
        "mailbox": "b3774fffae905d5721a9b398cd04f6d400afb09cb8cff3e216c3a3ba77c60063"
       },
       "join": true
-     }
+     },
+     "same_phone": false
     }
    }
   },
@@ -174,7 +180,153 @@
       },
       "relay": null,
       "join": true
-     }
+     },
+     "same_phone": false
+    }
+   }
+  },
+  {
+   "id": "qr/parse_qr/the-same-phone-text-of-transports-md-section-7-6",
+   "op": "parse_qr",
+   "description": "the same-phone text of transports.md, section 7.6",
+   "refs": ["transports.md 3.1", "transports.md 3.4"],
+   "input": {
+    "text": "AXT:AHNJ4VGJVIW3IMSE36MYRHMRHDA4U4LV2TFASCAWR5RVGDSKPXW3OAACAQEH6AAAAEQAAAAAAAAAAAAAAAAAAAAAAAAACAFMVADAAAA"
+   },
+   "expected": {
+    "accept": {
+     "payload": {
+      "signing_key": "da9e54c9aa2db43244df99889d9138c1ca7175d4ca0908168f63530e4a7dedb7",
+      "encryption_key": null,
+      "local": {
+       "addresses": ["7f000001", "00000000000000000000000000000001"],
+       "port": 51734
+      },
+      "relay": null,
+      "join": false
+     },
+     "same_phone": true
+    }
+   }
+  },
+  {
+   "id": "qr/parse_qr/a-same-phone-text-with-127-0-0-1-alone",
+   "op": "parse_qr",
+   "description": "a same-phone text with 127.0.0.1 alone",
+   "refs": ["transports.md 3.1", "transports.md 3.4"],
+   "input": {"text": "AXT:AHNJ4VGJVIW3IMSE36MYRHMRHDA4U4LV2TFASCAWR5RVGDSKPXW3OAACAIEH6AAAAEAKZKAGAAAA"},
+   "expected": {
+    "accept": {
+     "payload": {
+      "signing_key": "da9e54c9aa2db43244df99889d9138c1ca7175d4ca0908168f63530e4a7dedb7",
+      "encryption_key": null,
+      "local": {
+       "addresses": ["7f000001"],
+       "port": 51734
+      },
+      "relay": null,
+      "join": false
+     },
+     "same_phone": true
+    }
+   }
+  },
+  {
+   "id": "qr/parse_qr/a-same-phone-text-with-1-alone",
+   "op": "parse_qr",
+   "description": "a same-phone text with ::1 alone",
+   "refs": ["transports.md 3.1", "transports.md 3.4"],
+   "input": {
+    "text": "AXT:AHNJ4VGJVIW3IMSE36MYRHMRHDA4U4LV2TFASCAWR5RVGDSKPXW3OAACAIQAAAAAAAAAAAAAAAAAAAAAAAAACAFMVADAAAA"
+   },
+   "expected": {
+    "accept": {
+     "payload": {
+      "signing_key": "da9e54c9aa2db43244df99889d9138c1ca7175d4ca0908168f63530e4a7dedb7",
+      "encryption_key": null,
+      "local": {
+       "addresses": ["00000000000000000000000000000001"],
+       "port": 51734
+      },
+      "relay": null,
+      "join": false
+     },
+     "same_phone": true
+    }
+   }
+  },
+  {
+   "id": "qr/parse_qr/a-same-phone-text-with-127-0-0-1-mapped-into-ipv6",
+   "op": "parse_qr",
+   "description": "a same-phone text with 127.0.0.1 mapped into IPv6",
+   "refs": ["transports.md 3.1", "transports.md 3.4"],
+   "input": {
+    "text": "AXT:AHNJ4VGJVIW3IMSE36MYRHMRHDA4U4LV2TFASCAWR5RVGDSKPXW3OAACAIQAAAAAAAAAAAAAAAAP7737AAAACAFMVADAAAA"
+   },
+   "expected": {
+    "accept": {
+     "payload": {
+      "signing_key": "da9e54c9aa2db43244df99889d9138c1ca7175d4ca0908168f63530e4a7dedb7",
+      "encryption_key": null,
+      "local": {
+       "addresses": ["00000000000000000000ffff7f000001"],
+       "port": 51734
+      },
+      "relay": null,
+      "join": false
+     },
+     "same_phone": true
+    }
+   }
+  },
+  {
+   "id": "qr/parse_qr/a-text-with-an-address-of-the-local-network-and-127-0-0-1",
+   "op": "parse_qr",
+   "description": "a text with an address of the local network and 127.0.0.1",
+   "refs": ["transports.md 3.1", "transports.md 3.4"],
+   "input": {
+    "text": "AXT:AHNJ4VGJVIW3IMSE36MYRHMRHDA4U4LV2TFASCAWR5RVGDSKPXW3OARU7J7HC5YNRWKMOYABVSGVOVQJ6ACZQH4AYEK3W6UP4MJGQ7VEBMBAICGAVAARICD7AAAACAFA4MCQEPDIOR2HA4Z2F4XXEZLMMF4S4ZLYMFWXA3DFFZXXEZZPMF4HIL5TO5H77LUQLVLSDKNTTDGQJ5WUACX3BHFYZ7Z6EFWDUO5HPRQAMMAA"
+   },
+   "expected": {
+    "accept": {
+     "payload": {
+      "signing_key": "da9e54c9aa2db43244df99889d9138c1ca7175d4ca0908168f63530e4a7dedb7",
+      "encryption_key": "34fa7e71770d8d94c76001ac8d575609f005981f80c115bb7a8fe312687ea40b",
+      "local": {
+       "addresses": ["c0a80114", "7f000001"],
+       "port": 47312
+      },
+      "relay": {
+       "url": "https://relay.example.org/axt/",
+       "mailbox": "b3774fffae905d5721a9b398cd04f6d400afb09cb8cff3e216c3a3ba77c60063"
+      },
+      "join": false
+     },
+     "same_phone": true
+    }
+   }
+  },
+  {
+   "id": "qr/parse_qr/a-join-code-with-127-0-0-1",
+   "op": "parse_qr",
+   "description": "a join code with 127.0.0.1",
+   "refs": ["transports.md 3.1", "transports.md 3.4", "transports.md 4.7"],
+   "input": {
+    "text": "AXT:AHNJ4VGJVIW3IMSE36MYRHMRHDA4U4LV2TFASCAWR5RVGDSKPXW3OAACAQEH6AAAAEQAAAAAAAAAAAAAAAAAAAAAAAAACAFMVADAAAI"
+   },
+   "expected": {
+    "accept": {
+     "payload": {
+      "signing_key": "da9e54c9aa2db43244df99889d9138c1ca7175d4ca0908168f63530e4a7dedb7",
+      "encryption_key": null,
+      "local": {
+       "addresses": ["7f000001", "00000000000000000000000000000001"],
+       "port": 51734
+      },
+      "relay": null,
+      "join": true
+     },
+     "same_phone": true
     }
    }
   },

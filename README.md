@@ -17,8 +17,8 @@ Status: in development; 0.1.0, for AXT 0.1.0, is on [pub.dev](https://pub.dev/pa
 
 ## Conformance
 
-`axt_protocol` conforms to **AXT 0.4.0**, the version of the specification. Its CI runs the
-conformance suite of the [AXT 0.4.0 release](https://github.com/paxel/axt/releases/tag/v0.4.0),
+`axt_protocol` conforms to **AXT 0.5.1**, the version of the specification. Its CI runs the
+conformance suite of the [AXT 0.5.1 release](https://github.com/paxel/axt/releases/tag/v0.5.1),
 pinned by its SHA-256 and checked against its attestation, against the library's own adapter.
 
 It implements the categories every library must implement (`encoding`, `types`, `time`,
@@ -43,6 +43,32 @@ discovers or advertises, and declares `CHANGE_WIFI_MULTICAST_STATE`; on iOS it n
 entitlement `com.apple.developer.networking.multicast` and declares `_axt._tcp` under
 `NSBonjourServices`. An app can plug in its platform's discovery instead, such as NSD on Android
 or Bonjour on iOS.
+
+## Two apps on the same phone
+
+A phone cannot scan its own screen, so two apps on one phone exchange over loopback
+(AXT `spec/transports.md`, sections 3.4 and 4.8):
+
+- The app the user works in calls `listenSamePhone()`. It listens on `127.0.0.1` and `::1`, and
+  its listener's code is a same-phone text: `await listener.code.text()` is a URI with the scheme
+  `axt`, which the app hands over as a link. Every exchange starts with a new listener and a new
+  text; nothing is advertised and no port is fixed.
+- The app hands the text only to the app its user picks: through the system's chooser, or through
+  its own list of the apps registered for `axt` (on Android `queryIntentActivities`, with a
+  `<queries>` entry, then an explicit intent), and to that app alone. It never hands the text to
+  itself, since every app that gets it can connect while the app listens.
+- The other app parses the link with `QrPayload.parse` and calls `connectToCode()`. For a text
+  whose `samePhone` is true it connects to the loopback addresses alone. A same-phone text never
+  joins a device set: for `samePhone && join`, the app tells its user that a device joins by
+  scanning a code in person, and `connectToCode()` refuses it.
+- The key of a same-phone text is not confirmed in person. Both apps get `PeerConnected` with
+  `firstContact` for a key they do not know, and ask their user, showing the other app's name and
+  the short fingerprint, before `acceptPeer()`. A known key connects without a question.
+
+While the other app is in front, the listening app runs in the background. On Android it keeps
+running as a foreground service for as long as it listens. iOS suspends background apps within
+seconds and does not hold the connection; two apps there exchange a file through the share sheet
+instead.
 
 ## Licence
 

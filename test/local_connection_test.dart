@@ -22,6 +22,44 @@ void main() {
   Future<LocalListener> listen({ConnectionTimes? times}) =>
       LocalListener.bind(address: loopback, seed: server.seed, times: times);
 
+  test('a listener on several addresses takes clients on each at one '
+      'port, and leaves out an address it cannot bind', () async {
+    final listener = await LocalListener.bind(
+      address: loopback,
+      alsoOn: [InternetAddress.loopbackIPv6, InternetAddress('192.0.2.1')],
+      seed: server.seed,
+    );
+    expect(listener.addresses.first, loopback);
+    expect(
+      listener.addresses.map((a) => a.address),
+      isNot(contains('192.0.2.1')),
+    );
+    final connections = StreamIterator(listener.connections);
+    for (final address in listener.addresses) {
+      final near = await LocalConnection.connect(
+        addresses: [address],
+        port: listener.port,
+        seed: client.seed,
+        expectedKey: server.public,
+      );
+      expect(await connections.moveNext(), isTrue);
+      final far = connections.current;
+      expect((await near.events.first as LocalOpened).key, server.public);
+      await near.close();
+      await far.close();
+    }
+    await listener.close();
+    await expectLater(
+      LocalConnection.connect(
+        addresses: [loopback],
+        port: listener.port,
+        seed: client.seed,
+        expectedKey: server.public,
+      ),
+      throwsA(isA<SocketException>()),
+    );
+  });
+
   test('both ends open, a message goes over, and the close arrives', () async {
     final listener = await listen();
     final accepted = listener.connections.first;

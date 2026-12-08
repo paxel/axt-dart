@@ -17,6 +17,32 @@ void main() {
 
   DnsMessage roundTrip(Uint8List bytes) => DnsMessage.decode(bytes)!;
 
+  /// A socket that collects the mDNS responses sent to [port], or null
+  /// with the test skipped where multicast cannot be joined.
+  Future<(RawDatagramSocket, List<DnsMessage>)?> responsesOn(int port) async {
+    final sent = <DnsMessage>[];
+    final RawDatagramSocket browser;
+    try {
+      browser = await RawDatagramSocket.bind(
+        InternetAddress.anyIPv4,
+        port,
+        reuseAddress: true,
+        reusePort: true,
+      );
+      browser.joinMulticast(InternetAddress('224.0.0.251'));
+    } on SocketException catch (e) {
+      markTestSkipped('no multicast here: $e');
+      return null;
+    }
+    browser.listen((event) {
+      final datagram = browser.receive();
+      if (datagram == null) return;
+      final message = DnsMessage.decode(datagram.data);
+      if (message != null && message.response) sent.add(message);
+    });
+    return (browser, sent);
+  }
+
   test('a browse query is answered with PTR, SRV, TXT and A', () {
     final answer = advert('Kitchen tablet').answer(roundTrip(browseQuery()))!;
     final message = roundTrip(answer);
@@ -169,6 +195,34 @@ void main() {
     expect(MdnsCollector().take(message).single.addresses, [address, v6]);
   });
 
+  test('loopback addresses of an announcement are dropped', () {
+    DnsMessage announced(List<InternetAddress> addresses) => DnsMessage(
+      response: true,
+      answers: [
+        ...roundTrip(advert('A').announcement()).answers
+            .where((r) => r.type != 1),
+        for (final a in addresses)
+          DnsRecord(
+            'axt-0a1b2c.local',
+            a.type == InternetAddressType.IPv4 ? 1 : 28,
+            120,
+            a.rawAddress,
+          ),
+      ],
+    );
+    final loopbacks = [
+      InternetAddress.loopbackIPv4,
+      InternetAddress('127.1.2.3'),
+      InternetAddress.loopbackIPv6,
+      InternetAddress('::ffff:127.0.0.1'),
+    ];
+    expect(MdnsCollector().take(announced(loopbacks)), isEmpty);
+    expect(
+      MdnsCollector().take(announced([...loopbacks, address])).single.addresses,
+      [address],
+    );
+  });
+
   test('a name with a label above 63 bytes is refused', () {
     expect(() => dnsName('${'x' * 64}.local'), throwsArgumentError);
   });
@@ -203,26 +257,9 @@ void main() {
   }, timeout: const Timeout(Duration(seconds: 20)));
 
   test('an advertisement is announced again after a second', () async {
-    final sent = <DnsMessage>[];
-    final RawDatagramSocket browser;
-    try {
-      browser = await RawDatagramSocket.bind(
-        InternetAddress.anyIPv4,
-        53536,
-        reuseAddress: true,
-        reusePort: true,
-      );
-      browser.joinMulticast(InternetAddress('224.0.0.251'));
-    } on SocketException catch (e) {
-      markTestSkipped('no multicast here: $e');
-      return;
-    }
-    browser.listen((event) {
-      final datagram = browser.receive();
-      if (datagram == null) return;
-      final message = DnsMessage.decode(datagram.data);
-      if (message != null && message.response) sent.add(message);
-    });
+    final listening = await responsesOn(53536);
+    if (listening == null) return;
+    final (browser, sent) = listening;
     final advertising = await MdnsDiscovery(port: 53536)
         .advertise(instance: 'axt again', port: 40998);
     await Future<void>.delayed(const Duration(milliseconds: 1500));
@@ -234,6 +271,25 @@ void main() {
     }
     // The announcement at once and the one a second later.
     expect(sent, hasLength(2));
+  });
+
+  test('without a network address nothing is announced', () async {
+    final listening = await responsesOn(53537);
+    if (listening == null) return;
+    final (browser, sent) = listening;
+    for (final own in [
+      <InternetAddress>[],
+      [InternetAddress.loopbackIPv4],
+    ]) {
+      final advertising = await MdnsDiscovery(
+        port: 53537,
+        ownAddresses: () async => own,
+      ).advertise(instance: 'axt offline', port: 40997);
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      await advertising.stop();
+    }
+    browser.close();
+    expect(sent, isEmpty);
   });
 
   test('a browser that cannot bind its port reports the error', () async {

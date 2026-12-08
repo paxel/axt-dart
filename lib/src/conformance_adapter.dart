@@ -1542,6 +1542,7 @@ Future<Map<String, Object?>> _parseQr(Map<String, Object?> input) async {
           : {'url': relay.url, 'mailbox': _hex(relay.mailbox)},
       'join': p.join,
     },
+    'same_phone': p.samePhone,
   });
 }
 

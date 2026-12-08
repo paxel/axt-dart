@@ -3,6 +3,6 @@ import 'package:test/test.dart';
 
 void main() {
   test('names the AXT version it conforms to', () {
-    expect(axtVersion, '0.4.0');
+    expect(axtVersion, '0.5.1');
   });
 }

@@ -566,16 +566,6 @@ final class AxtNode {
     );
   });
 
-  /// Listens on the local network on [address] (all IPv4 addresses when
-  /// null) and [port] (0: one of the system's choice), with a certificate
-  /// made for this time of listening. With [discovery] and [instance], it
-  /// advertises itself under [instance] until [AxtListener.close].
-  ///
-  /// The records of every connection go through [handlers], as in [apply].
-  ///
-  /// With [join], the listener's code is a join code, by which a new device
-  /// of the app's user joins the app's set: a connection to it brings
-  /// [JoinRequested] for one new device (`spec/transports.md`, section 4.7).
   /// Reports that the app's user changed the received record [id] of
   /// [sender] to [value]: the fields that differ from what the sender sent
   /// go to the other devices of the set as the owner's values
@@ -731,6 +721,24 @@ final class AxtNode {
     return value;
   }
 
+  /// Listens on the local network on [address] (all IPv4 addresses when
+  /// null) and [port] (0: one of the system's choice), with a certificate
+  /// made for this time of listening. With [discovery] and [instance], it
+  /// advertises itself under [instance] until [AxtListener.close].
+  ///
+  /// The records of every connection go through [handlers], as in [apply].
+  ///
+  /// With [join], the listener's code is a join code, by which a new device
+  /// of the app's user joins the app's set: a connection to it brings
+  /// [JoinRequested] for one new device (`spec/transports.md`, section 4.7).
+  ///
+  /// The code never holds a loopback address, which would make it a
+  /// same-phone text (`spec/transports.md`, section 3.4): without a network
+  /// address it has no `local`, and serves only to compare the key in
+  /// person; a join code then has no text. Two apps on the same phone use
+  /// [listenSamePhone].
+  ///
+  /// Throws [ArgumentError] for a loopback [address].
   Future<AxtListener> listen({
     required RecordHandlers handlers,
     ProposalHandlers? proposals,
@@ -740,6 +748,13 @@ final class AxtNode {
     String? instance,
     bool join = false,
   }) async {
+    if (address != null && address.isLoopback) {
+      throw ArgumentError.value(
+        address,
+        'address',
+        'a loopback address makes a same-phone text; use listenSamePhone()',
+      );
+    }
     await _checkNotRemoved();
     final local = await LocalListener.bind(
       address: address ?? InternetAddress.anyIPv4,
@@ -778,10 +793,7 @@ final class AxtNode {
       ),
       QrPayload(
         signingKey: publicKey,
-        local: QrLocal([
-          for (final a in addresses.take(limit('transports.qr_addresses')))
-            a.rawAddress,
-        ], local.port),
+        local: codeLocal(addresses, local.port),
         join: join,
       ),
     );
@@ -790,15 +802,60 @@ final class AxtNode {
     return listener;
   }
 
-  /// The IPv4 addresses of the device on its networks, for its code.
+  /// Listens for another app on the same phone, on `127.0.0.1` and `::1`
+  /// at one port of the system's choice, with a certificate made for this
+  /// time of listening (`spec/transports.md`, sections 3.4 and 4.8). The
+  /// listener's code is a same-phone text: it holds these loopback
+  /// addresses alone (`::1` only where the system has it), and is never a
+  /// join code. Nothing is advertised.
+  ///
+  /// The app hands the code's text, a URI with the scheme `axt`, to the app
+  /// its user picks, through the system's chooser or its own list of the
+  /// apps registered for `axt`, and to that app alone; never to itself,
+  /// since every app that gets the text can connect while the app listens.
+  /// Each exchange begins with a new listener and a new text.
+  ///
+  /// The records of every connection go through [handlers], as in [apply].
+  /// The other app's key is met as a first contact: the app asks its user
+  /// before [AxtConnection.acceptPeer].
+  Future<AxtListener> listenSamePhone({
+    required RecordHandlers handlers,
+    ProposalHandlers? proposals,
+  }) async {
+    await _checkNotRemoved();
+    final local = await LocalListener.bind(
+      address: InternetAddress.loopbackIPv4,
+      alsoOn: [InternetAddress.loopbackIPv6],
+      seed: _seed,
+    );
+    final listener = AxtListener._(
+      local,
+      null,
+      local.connections.map(
+        (c) => AxtConnection._(this, c, handlers, proposals: proposals),
+      ),
+      QrPayload(
+        signingKey: publicKey,
+        local: QrLocal([
+          for (final a in local.addresses) a.rawAddress,
+        ], local.port),
+      ),
+    );
+    listener._node = this;
+    _listeners.add(listener);
+    return listener;
+  }
+
+  /// The IPv4 addresses of the device on its networks, for its code; none
+  /// without a network. A loopback address would make the code a
+  /// same-phone text (`spec/transports.md`, section 3.4).
   static Future<List<InternetAddress>> _localAddresses() async {
     final interfaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
     );
-    final addresses = [
+    return [
       for (final i in interfaces) ...i.addresses.where((a) => !a.isLoopback),
     ];
-    return addresses.isEmpty ? [InternetAddress.loopbackIPv4] : addresses;
   }
 
   /// Connects to the first of [addresses] that answers on [port], such as
@@ -830,6 +887,14 @@ final class AxtNode {
 
   /// Connects to the app of a scanned [code] on the local network.
   ///
+  /// A same-phone text ([QrPayload.samePhone]), handed over by another app
+  /// on the same phone, connects to the loopback addresses of its `local`
+  /// only, in their order, and to no other of its addresses
+  /// (`spec/transports.md`, section 3.4). Its key is not confirmed in
+  /// person: the app asks its user before [AxtConnection.acceptPeer], as
+  /// for any first contact (`spec/keys.md`, section 3.2). A same-phone
+  /// text never joins: a device joins by a code scanned in person.
+  ///
   /// With [join], which the app sets only when its user asked to join, the
   /// code must be a join code: the app asks the device that shows it to add
   /// it to that device's set, and the connection reports [Joined] or
@@ -838,8 +903,9 @@ final class AxtNode {
   /// the app opens the library with a new signing key before it sends
   /// anything else.
   ///
-  /// Throws [ArgumentError] for a code without `local`, for a join code
-  /// without [join] and for [join] with another code; [StateError] for
+  /// Throws [ArgumentError] for a code without `local`, for a same-phone
+  /// text that is a join code, for a join code without [join] and for
+  /// [join] with another code; [StateError] for
   /// [join] when the app's set has or had another device; and
   /// [SocketException] when no address answers.
   Future<AxtConnection> connectToCode(
@@ -851,6 +917,15 @@ final class AxtNode {
     final local = code.local;
     if (local == null) {
       throw ArgumentError.value(code, 'code', 'no local network address');
+    }
+    final samePhone = code.samePhone;
+    if (samePhone && code.join) {
+      throw ArgumentError.value(
+        code,
+        'code',
+        'a same-phone text cannot join; a device joins by a code scanned in '
+            'person',
+      );
     }
     if (code.join != join) {
       throw ArgumentError.value(
@@ -868,7 +943,8 @@ final class AxtNode {
       await LocalConnection.connect(
         addresses: [
           for (final address in local.addresses)
-            InternetAddress.fromRawAddress(address),
+            if (!samePhone || isLoopbackAddress(address))
+              InternetAddress.fromRawAddress(address),
         ],
         port: local.port,
         seed: _seed,
@@ -1623,4 +1699,15 @@ final class AxtNode {
       ]),
     );
   });
+}
+
+/// The `local` of a listener's code: the first [addresses] the code holds,
+/// none of them a loopback address, which would make the code a same-phone
+/// text (`spec/transports.md`, section 3.4); null when none is left.
+QrLocal? codeLocal(List<InternetAddress> addresses, int port) {
+  final kept = [
+    for (final a in addresses)
+      if (!a.isLoopback) a.rawAddress,
+  ].take(limit('transports.qr_addresses')).toList();
+  return kept.isEmpty ? null : QrLocal(kept, port);
 }

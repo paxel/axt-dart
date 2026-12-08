@@ -95,7 +95,6 @@ void main() {
   }) async {
     final listener = await member.node.listen(
       handlers: member.handlers,
-      address: loopback,
       join: true,
     );
     final accepted = listener.connections.first;
@@ -126,10 +125,7 @@ void main() {
     (AxtConnection, AxtConnection, Future<List<ConnectionEvent>>, Future<void>)
   >
   connect(App from, App to) async {
-    final listener = await to.node.listen(
-      handlers: to.handlers,
-      address: loopback,
-    );
+    final listener = await to.node.listen(handlers: to.handlers);
     final accepted = listener.connections.first;
     final near = await from.node.connect(
       addresses: [loopback],
@@ -687,10 +683,7 @@ void main() {
     TypeDescription? type,
   }) async {
     type ??= memo;
-    final listener = await app.node.listen(
-      handlers: app.handlers,
-      address: loopback,
-    );
+    final listener = await app.node.listen(handlers: app.handlers);
     final accepted = listener.connections.first;
     final near = await other.node.connect(
       addresses: [loopback],
@@ -1119,10 +1112,7 @@ void main() {
       await first.node.giveUpReceived(c.hex, id);
     }
 
-    final listener = await other.node.listen(
-      handlers: other.handlers,
-      address: loopback,
-    );
+    final listener = await other.node.listen(handlers: other.handlers);
     final accepted = listener.connections.first;
     final near = await first.node.connect(
       addresses: [loopback],
