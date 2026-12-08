@@ -802,6 +802,50 @@ final class AxtNode {
     return listener;
   }
 
+  /// Listens for another app on the same phone, on `127.0.0.1` and `::1`
+  /// at one port of the system's choice, with a certificate made for this
+  /// time of listening (`spec/transports.md`, sections 3.4 and 4.8). The
+  /// listener's code is a same-phone text: it holds these loopback
+  /// addresses alone (`::1` only where the system has it), and is never a
+  /// join code. Nothing is advertised.
+  ///
+  /// The app hands the code's text, a URI with the scheme `axt`, to the app
+  /// its user picks, through the system's chooser or its own list of the
+  /// apps registered for `axt`, and to that app alone; never to itself,
+  /// since every app that gets the text can connect while the app listens.
+  /// Each exchange begins with a new listener and a new text.
+  ///
+  /// The records of every connection go through [handlers], as in [apply].
+  /// The other app's key is met as a first contact: the app asks its user
+  /// before [AxtConnection.acceptPeer].
+  Future<AxtListener> listenSamePhone({
+    required RecordHandlers handlers,
+    ProposalHandlers? proposals,
+  }) async {
+    await _checkNotRemoved();
+    final local = await LocalListener.bind(
+      address: InternetAddress.loopbackIPv4,
+      alsoOn: [InternetAddress.loopbackIPv6],
+      seed: _seed,
+    );
+    final listener = AxtListener._(
+      local,
+      null,
+      local.connections.map(
+        (c) => AxtConnection._(this, c, handlers, proposals: proposals),
+      ),
+      QrPayload(
+        signingKey: publicKey,
+        local: QrLocal([
+          for (final a in local.addresses) a.rawAddress,
+        ], local.port),
+      ),
+    );
+    listener._node = this;
+    _listeners.add(listener);
+    return listener;
+  }
+
   /// The IPv4 addresses of the device on its networks, for its code; none
   /// without a network. A loopback address would make the code a
   /// same-phone text (`spec/transports.md`, section 3.4).

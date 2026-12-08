@@ -397,6 +397,42 @@ void main() {
     await listener.close();
   });
 
+  test('an app listens for another app on the same phone', () async {
+    final listening = await app(a, 'Listening');
+    final other = await app(b, 'Other');
+    final listener = await listening.node.listenSamePhone(
+      handlers: listening.handlers,
+    );
+    final code = await QrPayload.parse(await listener.code.text());
+    expect(code.samePhone, isTrue);
+    expect(code.join, isFalse);
+    expect(code.relay, isNull);
+    expect(code.signingKey, listening.node.publicKey);
+    expect(code.local!.port, listener.port);
+    expect(code.local!.addresses.first, loopback.rawAddress);
+    for (final address in code.local!.addresses) {
+      expect(InternetAddress.fromRawAddress(address).isLoopback, isTrue);
+    }
+    final accepted = listener.connections.first;
+    final near = await other.node.connect(
+      addresses: [
+        for (final address in code.local!.addresses)
+          InternetAddress.fromRawAddress(address),
+      ],
+      port: code.local!.port,
+      handlers: other.handlers,
+      expectedKey: code.signingKey,
+    );
+    final far = await accepted;
+    for (final connection in [near, far]) {
+      final connected = await connection.events.first as PeerConnected;
+      expect(connected.firstContact, isTrue);
+    }
+    await near.close();
+    await far.close();
+    await listener.close();
+  });
+
   test('a code without a network address has no local', () {
     expect(codeLocal([], 4711), isNull);
     expect(codeLocal([loopback, InternetAddress.loopbackIPv6], 4711), isNull);
