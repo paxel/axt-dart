@@ -13,8 +13,6 @@
 The Dart library of [AXT](https://github.com/paxel/axt) (Avro eXchange Transfer), the open
 standard that lets small, independent apps exchange typed records with each other.
 
-Status: in development; 0.1.0, for AXT 0.1.0, is on [pub.dev](https://pub.dev/packages/axt_protocol).
-
 ## Conformance
 
 `axt_protocol` conforms to **AXT 0.5.1**, the version of the specification. Its CI runs the
