@@ -15,3 +15,11 @@
 # license.ignore = true
 # effectiveUntil = 2027-05-14
 # reason = "..."
+
+[[PackageOverrides]]
+name = "archive"
+version = "4.7.1"
+ecosystem = "Pub"
+license.override = ["MIT"]
+effectiveUntil = 2027-06-26
+reason = "The gate got no licence for archive 4.7.1 from pub.dev; the LICENSE file in the package is MIT."
