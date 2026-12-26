@@ -28,7 +28,7 @@ jobs:
           version=$(python3 -c 'import json; print(json.load(open(".fvmrc"))["flutter"])')
           git clone --quiet --depth 1 --branch "$version" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Dependencies
         run: dart pub get --enforce-lockfile
       - name: Suite
